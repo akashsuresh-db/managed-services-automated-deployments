@@ -1,0 +1,13 @@
+# Fabrikam Logistics · SFTP semicolon CSV
+# gl_entries is conformed by silver/custom/c003_gl_entries.py (see clients.yml `conform`).
+ap_invoices:
+  sequence_by: _ingested_at
+  columns:
+    invoice_id: InvRef
+    vendor_id: Supplier
+    vendor_name: SupplierName
+    invoice_date: to_date(InvDate, 'dd/MM/yyyy')
+    due_date: to_date(Due, 'dd/MM/yyyy')
+    paid_date: to_date(nullif(Paid, ''), 'dd/MM/yyyy')
+    amount: CAST(replace(replace(Value, '.', ''), ',', '.') AS DECIMAL(18,2))
+    status: CASE State WHEN 'SETTLED' THEN 'PAID' ELSE 'OPEN' END

@@ -1,0 +1,43 @@
+# Source-type registry. One entry per ingestion pattern; clients reference it by key.
+# A new pattern = one bronze module + one entry here. Clients then reuse it unchanged.
+#
+#   bronze_module        SDP file that reads the landed data into bronze_<entity>
+#   landing_format       file format in the client landing volume (Auto Loader)
+#   reader_options       Auto Loader options
+#   default_ingestion    how data reaches landing/bronze in production
+#   production_pattern   documentation of the real connector
+sharepoint_list:
+  bronze_module: bronze/sharepoint_list.py
+  landing_format: json
+  reader_options: {multiLine: "true", cloudFiles.inferColumnTypes: "true"}  # keep arrays/structs
+  default_ingestion: lakeflow_connect
+  production_pattern: >
+    Lakeflow Connect SharePoint connector (files) or Microsoft Graph API
+    /sites/{site}/lists/{list}/items?expand=fields (lists) landed as JSON pages.
+
+sql_server:
+  bronze_module: bronze/sql_server.py
+  landing_format: parquet
+  reader_options: {}
+  default_ingestion: lakeflow_connect
+  production_pattern: >
+    Lakeflow Connect SQL Server: ingestion gateway (CDC / change tracking) +
+    managed ingestion pipeline writing lfc_<entity> streaming tables into the client schema.
+
+sftp_csv:
+  bronze_module: bronze/sftp_csv.py
+  landing_format: csv
+  reader_options: {header: "true", sep: ";", cloudFiles.inferColumnTypes: "false"}  # all strings
+  default_ingestion: lakeflow_connect
+  production_pattern: >
+    Lakeflow Connect SFTP connector, or the client's SFTP drop synced to a cloud
+    storage external location that Auto Loader reads directly.
+
+rest_api:
+  bronze_module: bronze/rest_api.py
+  landing_format: json
+  reader_options: {multiLine: "true", cloudFiles.inferColumnTypes: "true"}  # keep arrays/structs
+  default_ingestion: api_pull
+  production_pattern: >
+    PySpark notebook task (src/notebooks/ingest_rest_api.py) pages through the API
+    with an OAuth secret from a per-client secret scope and lands JSON envelopes.

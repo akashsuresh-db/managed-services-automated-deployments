@@ -1,0 +1,14 @@
+# Tailspin Health · REST API (nested JSON records)
+gl_entries:
+  sequence_by: updatedAt
+  columns:
+    entry_id: id
+    entity_code: entity
+    posting_date: to_date(substr(postedAt, 1, 10))
+    account_code: account.code
+    account_category: >-
+      CASE account.type WHEN 'income' THEN 'REVENUE' WHEN 'cost_of_sales' THEN 'COGS'
+                        WHEN 'expense' THEN 'OPEX' ELSE 'OTHER' END
+    cost_center: department
+    amount: CAST(amount.value AS DECIMAL(18,2))
+    currency: amount.currency

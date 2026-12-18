@@ -1,0 +1,112 @@
+# Finance Pulse · portable release pipeline (one bundle, three landing zones, dev -> prod)
+#
+#   PR       config + offline render tests for ALL six zone/envs; validate + per-client plan
+#            for every configured zone (dev and prod)
+#   main     deploy + run + re-deploy (Genie) + checks in every zone's DEV
+#   release  same commit to every zone's PROD, one approval gate per zone (GitHub environment)
+#
+# A zone is "configured" once its host has no <placeholder> in config/environments.yml.
+# Credentials: one GitHub environment per zone/env (e.g. gcp_tfo_prod) holding that
+# workspace's host and its CI service principal (OAuth M2M). Accounts and metastores differ
+# per zone/env, so no credential is shared across them.
+name: finance-pulse
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      zones: ${{ steps.zones.outputs.zones }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv && uv pip install --python .venv/bin/python databricks-bundles==1.25.0 databricks-sdk pyyaml pytest
+      - name: Control file, zones, mappings, offline render of all six targets
+        run: .venv/bin/python -m pytest -q tests
+      - id: zones
+        name: Configured zones (placeholders filled)
+        run: |
+          echo "zones=$(.venv/bin/python - <<'EOF'
+          import json, yaml
+          z = yaml.safe_load(open('config/environments.yml'))['zones']
+          print(json.dumps([k for k, v in z.items() if '<' not in v['envs']['prod']['host']]))
+          EOF
+          )" >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: test
+    if: needs.test.outputs.zones != '[]'
+    strategy:
+      matrix:
+        zone: ${{ fromJson(needs.test.outputs.zones) }}
+        env: [dev, prod]
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.zone }}_${{ matrix.env }}_readonly
+    env:
+      DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv && uv pip install --python .venv/bin/python databricks-bundles==1.25.0 databricks-sdk pyyaml
+      - run: databricks bundle validate --strict -t ${{ matrix.zone }}_${{ matrix.env }}
+      - name: Per-client plan (posted to the job summary)
+        run: |
+          set -o pipefail
+          cloud=$(.venv/bin/python -c "import yaml;print(yaml.safe_load(open('config/environments.yml'))['zones']['${{ matrix.zone }}']['cloud'])")
+          tenant=$(.venv/bin/python -c "import yaml;print(yaml.safe_load(open('config/environments.yml'))['zones']['${{ matrix.zone }}']['tenant'])")
+          .venv/bin/python scripts/deploy.py --cloud $cloud --tenant $tenant --env ${{ matrix.env }} --action plan \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  deploy-dev:
+    needs: [test, plan]
+    if: github.event_name == 'push' && needs.test.outputs.zones != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        zone: ${{ fromJson(needs.test.outputs.zones) }}
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.zone }}_dev
+    env:
+      DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv && uv pip install --python .venv/bin/python databricks-bundles==1.25.0 databricks-sdk pyyaml
+      - run: databricks bundle deploy --auto-approve -t ${{ matrix.zone }}_dev
+      - run: databricks bundle run fp_orchestrator -t ${{ matrix.zone }}_dev
+      - name: Second deploy — Genie spaces for clients whose gold now exists
+        run: databricks bundle deploy --auto-approve -t ${{ matrix.zone }}_dev
+      - run: databricks bundle run fp_orchestrator -t ${{ matrix.zone }}_dev
+
+  deploy-prod:
+    needs: test
+    if: github.event_name == 'release' && needs.test.outputs.zones != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        zone: ${{ fromJson(needs.test.outputs.zones) }}
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.zone }}_prod        # manual approval gate per zone
+    env:
+      DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv && uv pip install --python .venv/bin/python databricks-bundles==1.25.0 databricks-sdk pyyaml
+      - run: databricks bundle deploy --auto-approve -t ${{ matrix.zone }}_prod
+      - run: databricks bundle run fp_orchestrator -t ${{ matrix.zone }}_prod
+      - run: databricks bundle deploy --auto-approve -t ${{ matrix.zone }}_prod

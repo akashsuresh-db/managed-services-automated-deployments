@@ -1,0 +1,27 @@
+# Contoso Manufacturing · SQL Server ERP (CDC rows with __op / __lsn)
+gl_entries:
+  sequence_by: __lsn
+  delete_when: __op = 'D'
+  columns:
+    entry_id: CAST(JournalLineID AS STRING)
+    entity_code: CompanyCode
+    posting_date: CAST(PostingDt AS DATE)
+    account_code: substr(AccountNo, 3)
+    account_category: >-
+      CASE AccountType WHEN 'REV' THEN 'REVENUE' WHEN 'COGS' THEN 'COGS'
+                       WHEN 'OPEX' THEN 'OPEX' ELSE 'OTHER' END
+    cost_center: CAST(CostCenterID AS STRING)
+    amount: CAST(AmountTxn AS DECIMAL(18,2))
+    currency: CurrencyCode
+ap_invoices:
+  sequence_by: __lsn
+  delete_when: __op = 'D'
+  columns:
+    invoice_id: CAST(InvoiceID AS STRING)
+    vendor_id: CAST(SupplierID AS STRING)
+    vendor_name: SupplierName
+    invoice_date: CAST(InvDate AS DATE)
+    due_date: CAST(DueDt AS DATE)
+    paid_date: CAST(PaymentDt AS DATE)
+    amount: CAST(GrossAmt AS DECIMAL(18,2))
+    status: CASE InvStatus WHEN 'P' THEN 'PAID' ELSE 'OPEN' END

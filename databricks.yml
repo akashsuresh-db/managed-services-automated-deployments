@@ -1,0 +1,93 @@
+# Finance Pulse · Model B (Separate Storage Architecture) · portable across clouds
+#
+# One bundle, six targets = cloud × tenant × env:
+#     gcp_tfo_dev    gcp_tfo_prod      GCP TFO EU (GCP or no cloud preference)
+#     azure_tfo_dev  azure_tfo_prod    Azure TFO EU tenant (internal, no B2B)
+#     azure_cio_dev  azure_cio_prod    Azure CIO EU tenant (client mandates B2B access)
+#
+# Targets carry NO workspace host: the host, metastore, region, storage, warehouse and
+# groups for each zone/env live in config/environments.yml, and the generator refuses to
+# deploy a target into any other workspace. Deploy with:
+#     python scripts/deploy.py --cloud azure --tenant cio --env prod            (customer)
+#     python scripts/deploy.py --cloud gcp --tenant tfo --env dev --mock        (FEVM test)
+#
+# Which clients a target receives is decided in config/clients.yml (project.zones,
+# per-client zones, release: dev|prod), never on the command line, so every deploy is a
+# complete, reviewable picture of that environment.
+bundle:
+  name: finance_pulse
+
+include:
+  - resources/*.yml
+
+python:
+  venv_path: .venv
+  resources:
+    - "resources.generator:load_resources"
+
+variables:
+  zone:
+    description: "Landing zone: gcp_tfo | azure_tfo | azure_cio (set by the target)."
+  env:
+    description: "dev | prod (set by the target)."
+  mock:
+    description: "true = map this zone/env onto the FEVM test workspaces (config/environments.yml mock block)."
+    default: "false"
+  genie_mode:
+    description: "auto = create a client's Genie space once its gold tables exist; always | never."
+    default: auto
+  simulate_sources:
+    description: "true = land simulated source files per client; false = real connectors."
+    default: "false"
+  apply_client_grants:
+    description: "true = grant each client group (and B2B guest group) only its own catalog / Genie / dashboard."
+    default: "true"
+  protect_data:
+    description: "true = lifecycle.prevent_destroy on client catalogs, schemas and volumes."
+    default: "false"
+  job_shard_size:
+    description: Max clients per common build job (Jobs allow 1000 tasks; 3 tasks per client).
+    default: "100"
+  alert_emails:
+    description: Comma-separated platform-team emails for job failures.
+    default: ""
+  pause_schedule:
+    description: PAUSED or UNPAUSED for the daily build.
+    default: PAUSED
+
+# Deployed by the CI service principal into its own folder (one copy per env; each
+# env is its own isolated workspace + metastore, so names stay the bare client names).
+workspace:
+  root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+targets:
+  # ── GCP · TFO EU ───────────────────────────────────────────────
+  gcp_tfo_dev:
+    default: true
+    variables: {zone: gcp_tfo, env: dev, simulate_sources: "true", apply_client_grants: "false"}
+  gcp_tfo_prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables: {zone: gcp_tfo, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
+    # run_as: {service_principal_name: <gcp-tfo-prod-ci-sp-application-id>}
+
+  # ── Azure · TFO EU tenant ──────────────────────────────────────
+  azure_tfo_dev:
+    variables: {zone: azure_tfo, env: dev, simulate_sources: "true", apply_client_grants: "false"}
+  azure_tfo_prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables: {zone: azure_tfo, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
+    # run_as: {service_principal_name: <azure-tfo-prod-ci-sp-application-id>}
+
+  # ── Azure · CIO EU tenant (B2B) ────────────────────────────────
+  azure_cio_dev:
+    variables: {zone: azure_cio, env: dev, simulate_sources: "true", apply_client_grants: "false"}
+  azure_cio_prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables: {zone: azure_cio, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
+    # run_as: {service_principal_name: <azure-cio-prod-ci-sp-application-id>}

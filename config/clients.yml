@@ -1,0 +1,80 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# MASTER CONTROL FILE — the only file edited to onboard, change, move or pause a client.
+#
+# Catalog name = client name (slug of `name`, or an explicit `catalog:`). Never change it
+# after first deploy: it is the identity of the client's data in every zone and env.
+#
+#   Add a client    -> append an entry. `release: dev` keeps it in dev until UAT passes;
+#                      remove the line (or set prod) to promote it with the next release.
+#   Customise one   -> edit its mapping file, `conform`, `genie_instructions`, `entities`.
+#   Move one cloud  -> set `zones: [azure_cio]` (client-level portability). During a
+#                      migration list both zones, cut over, then drop the old zone.
+#   Move project    -> change `project.zones` (every client without its own `zones`).
+#   Pause one       -> enabled: false (resources removed, data and catalog kept by
+#                      lifecycle protection in prod).
+#   Offboard        -> delete the entry.
+#
+# Keys:
+#   name          display name; catalog = lower-snake slug of it
+#   zones         landing zones the client is deployed to (default: project.zones)
+#   release       dev = dev only (onboarding / UAT); prod = dev and prod (default)
+#   source_type   key in config/source_types.yml
+#   mapping       file in config/mappings/ : source columns -> canonical silver contract
+#   conform       optional {entity: custom/<module>.py} silver override
+#   ingestion     simulate | lakeflow_connect | api_pull (default from source_types.yml)
+# ─────────────────────────────────────────────────────────────────────────────
+project:
+  name: finance_pulse
+  zones: [azure_tfo]               # project-level port to Azure TFO complete
+
+defaults:
+  enabled: true
+  release: prod
+  entities: [gl_entries, ap_invoices]
+  currency: USD
+  benchmark_opt_in: false          # allow anonymised KPIs into the platform catalog
+  genie: true
+  dashboard: true
+  alert_emails: []
+
+clients:
+  - name: Northwind Retail
+    source_type: sharepoint_list   # Finance team maintains SharePoint lists
+    mapping: northwind_retail.yml
+    benchmark_opt_in: true
+    genie_instructions:            # client-specific Genie tuning
+      - Northwind reports by store region; NR-01 is North, NR-02 is South.
+
+  - name: Contoso Manufacturing
+    source_type: sql_server        # ERP on SQL Server (CDC extract)
+    mapping: contoso_manufacturing.yml
+    currency: EUR
+    benchmark_opt_in: true
+    # Production ingestion via Lakeflow Connect (uncomment once the UC connection exists
+    # in the target metastore; connections are per metastore, so one per zone/env):
+    # connection:
+    #   name: conn_contoso_sqlserver
+    #   source_catalog: ContosoERP
+    #   source_schema: dbo
+    #   tables: {gl_entries: GLJournalLine, ap_invoices: APInvoice}
+
+  - name: Tailspin Health
+    source_type: rest_api          # SaaS finance app, paginated REST API
+    mapping: tailspin_health.yml
+    entities: [gl_entries]         # AP module not licensed by this client
+    zones: [azure_cio]             # contractual move to Azure + B2B (cut-over complete)
+
+  - name: Adventure Works
+    source_type: sql_server
+    mapping: adventure_works.yml
+    currency: EUR
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DECOMMISSION APPROVALS — the only way to delete a client's DATA in a protected (prod)
+# zone/env. Without an entry, a client removed or moved away keeps its catalog, schema,
+# tables and landing volume there (compute and serving are removed). Keep entries as an
+# audit trail.
+# ─────────────────────────────────────────────────────────────────────────────
+decommission:
+  - {client: fabrikam_logistics, zone: azure_tfo, env: prod, approved_by: "<approver>", ticket: "<change-ticket>"}
+  - {client: fabrikam_logistics, zone: gcp_tfo, env: prod, approved_by: "<approver>", ticket: "<change-ticket>"}

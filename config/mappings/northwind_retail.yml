@@ -1,0 +1,29 @@
+# Northwind Retail · SharePoint lists -> canonical contract
+# Each value is a Spark SQL expression over the bronze columns (raw SharePoint field names).
+gl_entries:
+  sequence_by: sp_modified_at
+  columns:
+    entry_id: Title
+    entity_code: Company
+    posting_date: to_date(substr(PostingDate, 1, 10))
+    account_code: GLAccount
+    account_category: >-
+      CASE WHEN GLAccount LIKE '4%' THEN 'REVENUE' WHEN GLAccount LIKE '5%' THEN 'COGS'
+           WHEN GLAccount LIKE '6%' THEN 'OPEX' ELSE 'OTHER' END
+    cost_center: upper(trim(CostCentre))   # customisation: normalise cost centres
+    # SharePoint list stores credits negative: flip revenue to its natural sign
+    amount: >-
+      CASE WHEN GLAccount LIKE '4%' THEN -CAST(AmountLC AS DECIMAL(18,2))
+           ELSE CAST(AmountLC AS DECIMAL(18,2)) END
+    currency: Currency
+ap_invoices:
+  sequence_by: sp_modified_at
+  columns:
+    invoice_id: Title
+    vendor_id: VendorCode
+    vendor_name: VendorName
+    invoice_date: to_date(substr(InvoiceDate, 1, 10))
+    due_date: to_date(substr(DueDate, 1, 10))
+    paid_date: to_date(substr(PaidDate, 1, 10))
+    amount: CAST(InvoiceAmount AS DECIMAL(18,2))
+    status: upper(PaymentStatus)

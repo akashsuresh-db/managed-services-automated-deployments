@@ -1,0 +1,344 @@
+{
+ "datasets": [
+  {
+   "name": "kpi",
+   "displayName": "KPI monthly",
+   "queryLines": [
+    "SELECT * FROM gold_kpi_monthly WHERE fiscal_period >= date_format(add_months(current_date(), -12), 'yyyy-MM')"
+   ]
+  },
+  {
+   "name": "pnl",
+   "displayName": "P&L monthly",
+   "queryLines": [
+    "SELECT * FROM gold_pnl_monthly WHERE fiscal_period >= date_format(add_months(current_date(), -12), 'yyyy-MM')"
+   ]
+  },
+  {
+   "name": "aging",
+   "displayName": "AP ageing",
+   "queryLines": [
+    "SELECT substr(aging_bucket, 3) AS aging_bucket, aging_bucket AS bucket_order, open_amount FROM gold_ap_aging"
+   ]
+  }
+ ],
+ "pages": [
+  {
+   "name": "overview",
+   "displayName": "Finance Pulse",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layout": [
+    {
+     "widget": {
+      "name": "title",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Finance Pulse \u00b7 client KPIs\n",
+        "Gold layer of this client's schema only. One template, deployed per client.\n"
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 6,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "c_rev",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "kpi",
+         "fields": [
+          {
+           "name": "sum(revenue)",
+           "expression": "SUM(`revenue`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(revenue)",
+         "displayName": "Revenue \u00b7 last 12 months"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Revenue \u00b7 last 12 months"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 2,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "c_ni",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "kpi",
+         "fields": [
+          {
+           "name": "sum(net_income)",
+           "expression": "SUM(`net_income`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(net_income)",
+         "displayName": "Net income \u00b7 last 12 months"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Net income \u00b7 last 12 months"
+       }
+      }
+     },
+     "position": {
+      "x": 2,
+      "y": 2,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "c_dtp",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "kpi",
+         "fields": [
+          {
+           "name": "avg(avg_days_to_pay)",
+           "expression": "AVG(`avg_days_to_pay`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "avg(avg_days_to_pay)",
+         "displayName": "Average days to pay"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Average days to pay"
+       }
+      }
+     },
+     "position": {
+      "x": 4,
+      "y": 2,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "b_rev",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "pnl",
+         "fields": [
+          {
+           "name": "fiscal_period",
+           "expression": "`fiscal_period`"
+          },
+          {
+           "name": "sum(revenue)",
+           "expression": "SUM(`revenue`)"
+          },
+          {
+           "name": "entity_code",
+           "expression": "`entity_code`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "fiscal_period",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Fiscal Period"
+        },
+        "y": {
+         "fieldName": "sum(revenue)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Revenue"
+        },
+        "color": {
+         "fieldName": "entity_code",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Entity Code"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Revenue by month and legal entity"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 5,
+      "width": 3,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "l_gm",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "kpi",
+         "fields": [
+          {
+           "name": "fiscal_period",
+           "expression": "`fiscal_period`"
+          },
+          {
+           "name": "avg(gross_margin_pct)",
+           "expression": "AVG(`gross_margin_pct`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "line",
+       "encodings": {
+        "x": {
+         "fieldName": "fiscal_period",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Fiscal Period"
+        },
+        "y": {
+         "fieldName": "avg(gross_margin_pct)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Gross margin %"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Gross margin % by month"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 5,
+      "width": 3,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "b_ap",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "aging",
+         "fields": [
+          {
+           "name": "aging_bucket",
+           "expression": "`aging_bucket`"
+          },
+          {
+           "name": "sum(open_amount)",
+           "expression": "SUM(`open_amount`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "aging_bucket",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Aging Bucket"
+        },
+        "y": {
+         "fieldName": "sum(open_amount)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Open amount"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Open AP by ageing bucket"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 11,
+      "width": 6,
+      "height": 5
+     }
+    }
+   ]
+  }
+ ]
+}
