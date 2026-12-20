@@ -14,7 +14,7 @@ deploy; every zone/env has its own account or metastore and storage.
 
 ```bash
 python scripts/deploy.py --cloud gcp|azure --tenant tfo|cio --env dev|prod [--mock] \
-    --action validate|plan|deploy|run|full|client|summary [--client <catalog>]
+    --action validate|plan|deploy|run|full|client|summary|destroy [--client <catalog>]
 ```
 
 `cloud × tenant` selects the zone, and `env` selects dev or prod. Together they pick one of
@@ -66,6 +66,8 @@ resources/generator.py    emits every per-client and platform resource for the t
 src/pipelines/            bronze (per source type), silver (mapping / custom), gold (common)
 src/notebooks/            platform setup, register, simulate, REST ingest, isolation, benchmark
 scripts/deploy.py         cloud/tenant/env entry point;  scripts/add_client.py  onboarding
+scripts/demo_reset.py     return the mock workspaces to the demo baseline
+docs/DEMO.md              demo runbook and talk track
 tests/                    control-file tests + offline render of all six targets
 .github/workflows/        PR: test + plan · main: every zone's dev · release: every zone's prod
 ```
@@ -78,6 +80,11 @@ zones for Azure share the FEVM metastores with `gcp_tfo`, so their schemas carry
 or `azcio__`. Both FEVM workspaces share one metastore. The mock therefore proves workspace
 separation and the dev → prod promotion path, but not metastore separation. The mock also
 turns grants off (no client groups on FEVM) and simulates sources.
+
+**Demo.** [`docs/DEMO.md`](docs/DEMO.md) is the runbook and talk track for the dev → prod
+story (onboard, promote, customise, offboard, approved deletion, portability).
+`scripts/demo_reset.py` returns both mock workspaces to the `demo-baseline` tag afterwards.
+`--action destroy` is limited to `--mock`.
 
 ## Not covered by the mock
 

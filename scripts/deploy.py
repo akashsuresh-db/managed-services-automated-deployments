@@ -119,7 +119,14 @@ def print_plan(plan: dict) -> None:
             continue
         name = rkey.split(".", 2)[-1]
         who = suffix.sub("", name[3:]) if name.startswith("cl_") else "platform"
-        by.setdefault(who, {}).setdefault(action, []).append(rkey.split(".", 1)[1])
+        label = rkey.split(".", 1)[1]
+        # Shared jobs (shards, orchestrator): name the client tasks that actually change.
+        tasks = sorted({m.group(1) for f, ch in (change.get("changes") or {}).items()
+                        if ch.get("action") not in ("skip", None)
+                        for m in [re.match(r"tasks\[task_key='([^']+)'\]", f)] if m})
+        if action == "update" and tasks:
+            label += f"[{', '.join(tasks)}]"
+        by.setdefault(who, {}).setdefault(action, []).append(label)
     if not by:
         print("no changes")
     for who in sorted(by):

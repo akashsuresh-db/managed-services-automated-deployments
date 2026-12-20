@@ -8,7 +8,7 @@ Return the two mock workspaces to the demo baseline (git tag `demo-baseline`).
 Steps
   1. Restore config/ from the tag and delete untracked files under config/ (for example a
      mapping created by add_client.py during the demo).
-  2. For each mock zone/env (azure_tfo, azure_cio x dev, prod): plan; when anything differs,
+  2. For each mock zone/env (azure_tfo, azure_cio x dev, prod), in parallel: plan; when anything differs,
      run `deploy.py --action full` with protect_data=false so clients added during the demo
      are removed and clients offboarded during the demo are rebuilt.
   3. Plan again in normal (protected) mode and require "no changes".
@@ -53,23 +53,35 @@ def main() -> None:
         removed = sh("git", "clean", "-f", "--", "config").strip()
         print(f"config/ restored from {TAG}" + (f"\n{removed}" if removed else ""))
 
-    for cloud, tenant in ZONES:
-        for env in ENVS:
-            where = f"{cloud}/{tenant}/{env}"
-            diff = plan(cloud, tenant, env, "--var", "protect_data=false")
-            if diff.strip() == "no changes":
-                print(f"{where}: at baseline")
-                continue
-            print(f"{where}: differs\n  " + diff.replace("\n", "\n  "))
-            if a.check:
-                continue
-            sh(PY, "scripts/deploy.py", "--cloud", cloud, "--tenant", tenant, "--env", env,
-               "--mock", "--action", "full", "--var", "protect_data=false", capture=False)
-            after = plan(cloud, tenant, env)
-            if after.strip() != "no changes":
-                sys.exit(f"{where}: still differs after reset\n{after}")
-            print(f"{where}: reset to baseline")
+    def reconcile(cloud: str, tenant: str, env: str) -> str:
+        where = f"{cloud}/{tenant}/{env}"
+        diff = plan(cloud, tenant, env, "--var", "protect_data=false")
+        if diff.strip() == "no changes":
+            return f"{where}: at baseline"
+        report = f"{where}: differs\n  " + diff.replace("\n", "\n  ")
+        if a.check:
+            return report
+        log = Path(f"/tmp/demo_reset_{cloud}_{tenant}_{env}.log")
+        with log.open("w") as f:
+            res = subprocess.run([PY, "scripts/deploy.py", "--cloud", cloud, "--tenant", tenant,
+                                  "--env", env, "--mock", "--action", "full",
+                                  "--var", "protect_data=false"], cwd=ROOT, text=True,
+                                 stdout=f, stderr=subprocess.STDOUT)
+        if res.returncode:
+            return f"{report}\n{where}: DEPLOY FAILED, see {log}"
+        after = plan(cloud, tenant, env)
+        if after.strip() != "no changes":
+            return f"{report}\n{where}: STILL DIFFERS after reset\n{after}"
+        return f"{report}\n{where}: reset to baseline (log {log})"
 
+    # Every zone/env is its own bundle target, so they reconcile in parallel.
+    from concurrent.futures import ThreadPoolExecutor
+    pairs = [(c, t, e) for c, t in ZONES for e in ENVS]
+    with ThreadPoolExecutor(len(pairs)) as pool:
+        results = list(pool.map(lambda p: reconcile(*p), pairs))
+    print("\n".join(results))
+    if any("FAILED" in r or "STILL DIFFERS" in r for r in results):
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

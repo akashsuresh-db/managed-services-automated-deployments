@@ -90,3 +90,19 @@ def test_lakeflow_connect_block_complete(c):
     if conn:
         assert {"name", "source_catalog", "source_schema", "tables"} <= set(conn)
         assert set(c["entities"]) <= set(conn["tables"])
+
+
+def test_add_client_inserts_before_decommission(tmp_path, monkeypatch):
+    """add_client.py must keep the new entry inside `clients:` (file stays valid YAML)."""
+    import shutil, subprocess, sys
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parent.parent
+    work = tmp_path / "repo"
+    shutil.copytree(root, work, ignore=shutil.ignore_patterns(".venv", ".git", ".databricks"))
+    subprocess.run([sys.executable, "scripts/add_client.py", "--name", "Litware Bank",
+                    "--source-type", "sql_server"], cwd=work, check=True)
+    doc = yaml.safe_load((work / "config/clients.yml").read_text())
+    assert doc["clients"][-1]["name"] == "Litware Bank"
+    assert doc["clients"][-1]["release"] == "dev"
+    assert (work / "config/mappings/litware_bank.yml").exists()

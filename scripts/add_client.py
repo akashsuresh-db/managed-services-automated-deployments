@@ -12,6 +12,7 @@ Then edit config/mappings/<catalog>.yml for the client's column names and open a
 Promote to prod later by deleting the client's `release: dev` line.
 """
 import argparse
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -60,6 +61,11 @@ if a.currency:
     entry.append(f"    currency: {a.currency}")
 if a.entities:
     entry.append(f"    entities: [{a.entities}]")
-with (ROOT / "config/clients.yml").open("a") as f:
-    f.write("\n".join(entry) + "\n")
+# Insert at the end of the `clients:` list, i.e. before the decommission section (or EOF).
+path = ROOT / "config/clients.yml"
+text = path.read_text()
+m = re.search(r"\n(# ─+\n# DECOMMISSION|decommission:)", text)
+cut = m.start() if m else len(text)
+head = text[:cut].rstrip("\n") + "\n"
+path.write_text(head + "\n".join(entry) + "\n" + text[cut:])
 print(f"added {a.name} -> catalog {key} ({a.source_type}); mapping copied from {like or 'skeleton'}")
