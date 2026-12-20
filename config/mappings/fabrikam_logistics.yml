@@ -1,5 +1,5 @@
 # Fabrikam Logistics · SFTP semicolon CSV
-# gl_entries is conformed by silver/custom/c003_gl_entries.py (see clients.yml `conform`).
+# gl_entries is conformed by silver/custom/fabrikam_logistics_gl_entries.py (see clients.yml `conform`).
 ap_invoices:
   sequence_by: _ingested_at
   columns:

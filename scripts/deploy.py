@@ -13,6 +13,7 @@ Actions
   full       deploy -> run -> deploy (adds Genie for newly built clients) -> run
   client     rebuild ONE client's medallion pipeline (--client <catalog name>)
   summary    bundle summary
+  destroy    MOCK ONLY: remove everything this zone/env deployed, data included
 
 Auth
   --mock     uses the FEVM profile from config/environments.yml (mock block)
@@ -48,12 +49,16 @@ def main() -> None:
     ap.add_argument("--env", required=True, choices=["dev", "prod"])
     ap.add_argument("--mock", action="store_true", help="deploy onto the FEVM test workspaces")
     ap.add_argument("--action", default="plan",
-                    choices=["validate", "plan", "deploy", "run", "full", "client", "summary"])
+                    choices=["validate", "plan", "deploy", "run", "full", "client", "summary", "destroy"])
     ap.add_argument("--client", help="client catalog name for --action client")
     ap.add_argument("--profile", help="CLI profile (non-mock)")
     ap.add_argument("--var", action="append", default=[], help="extra bundle var, e.g. protect_data=false")
     a = ap.parse_args()
 
+    if a.action == "destroy":
+        if not a.mock:
+            sys.exit("destroy is limited to --mock; real zones delete client data only via decommission")
+        a.var.append("protect_data=false")   # lift prevent_destroy and retention on the mock
     zone = zone_for(a.cloud, a.tenant)
     target = f"{zone}_{a.env}"
     common = ["-t", target]
@@ -95,6 +100,8 @@ def main() -> None:
         cli("run", "fp_orchestrator")
         cli("deploy", "--auto-approve")     # Genie spaces for clients whose gold now exists
         cli("run", "fp_orchestrator")       # register Genie IDs, re-check isolation
+    elif a.action == "destroy":
+        cli("destroy", "--auto-approve")
     elif a.action == "client":
         if not a.client:
             sys.exit("--client <catalog name> is required")

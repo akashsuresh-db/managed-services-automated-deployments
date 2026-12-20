@@ -25,7 +25,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 project:
   name: finance_pulse
-  zones: [azure_tfo]               # project-level port to Azure TFO complete
+  zones: [azure_tfo]               # landing zone(s) for every client without its own `zones`
 
 defaults:
   enabled: true
@@ -62,7 +62,15 @@ clients:
     source_type: rest_api          # SaaS finance app, paginated REST API
     mapping: tailspin_health.yml
     entities: [gl_entries]         # AP module not licensed by this client
-    zones: [azure_cio]             # contractual move to Azure + B2B (cut-over complete)
+    zones: [azure_cio]             # client-level placement: Azure tenant with B2B guests
+
+  - name: Fabrikam Logistics
+    source_type: sftp_csv          # nightly semicolon CSV drop on SFTP
+    mapping: fabrikam_logistics.yml
+    conform:                       # custom silver for GL: debit/credit columns,
+      gl_entries: custom/fabrikam_logistics_gl_entries.py   # comma decimals, legacy ledger codes
+    currency: GBP
+    benchmark_opt_in: true
 
   - name: Adventure Works
     source_type: sql_server
@@ -75,6 +83,6 @@ clients:
 # tables and landing volume there (compute and serving are removed). Keep entries as an
 # audit trail.
 # ─────────────────────────────────────────────────────────────────────────────
-decommission:
-  - {client: fabrikam_logistics, zone: azure_tfo, env: prod, approved_by: "<approver>", ticket: "<change-ticket>"}
-  - {client: fabrikam_logistics, zone: gcp_tfo, env: prod, approved_by: "<approver>", ticket: "<change-ticket>"}
+decommission: []
+# Example (one entry per zone/env whose data may be deleted):
+#  - {client: fabrikam_logistics, zone: azure_tfo, env: prod, approved_by: "<approver>", ticket: "<change-ticket>"}

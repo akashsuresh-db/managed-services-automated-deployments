@@ -10,7 +10,7 @@ gl_entries:
     account_category: >-
       CASE WHEN GLAccount LIKE '4%' THEN 'REVENUE' WHEN GLAccount LIKE '5%' THEN 'COGS'
            WHEN GLAccount LIKE '6%' THEN 'OPEX' ELSE 'OTHER' END
-    cost_center: upper(trim(CostCentre))   # customisation: normalise cost centres
+    cost_center: CostCentre
     # SharePoint list stores credits negative: flip revenue to its natural sign
     amount: >-
       CASE WHEN GLAccount LIKE '4%' THEN -CAST(AmountLC AS DECIMAL(18,2))
