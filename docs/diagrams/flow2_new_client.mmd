@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow2_new_client.mmd -o docs/images/flow2_new_client.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Prepare"]
+    direction LR
+    A["1 · Identity team:<br/>client group(s)"] --> B["2 · Laptop: mapping<br/>and clients.yml entry,<br/>release: dev"] --> C["3 · Laptop: validate<br/>and plan dev, prod"] --> D["4 · Pull request:<br/>tests and plans<br/>reviewed"]
+  end
+  subgraph R2["Build and promote"]
+    direction LR
+    E["5 · Merge: CI deploys<br/>dev; credentials<br/>stored if direct"] --> F["6 · UAT in dev:<br/>client group sees<br/>only its rows"] --> G["7 · Remove release: dev;<br/>release and approve:<br/>prod"]
+  end
+  R1 --> R2

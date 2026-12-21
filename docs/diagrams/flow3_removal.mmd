@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow3_removal.mmd -o docs/images/flow3_removal.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Offboard"]
+    direction LR
+    A["1 · Laptop: delete<br/>the clients.yml entry"] --> B["2 · Pull request:<br/>plans show removals;<br/>prod keeps data"] --> C["3 · Merge and release:<br/>serving, grants and<br/>access rows removed"] --> D["4 · Identity team:<br/>retire client groups"]
+  end
+  subgraph R2["Delete data"]
+    direction LR
+    E["5 · Laptop: decommission<br/>entry with approver<br/>and ticket"] --> F["6 · Pull request:<br/>plan deletes one<br/>catalog in one target"] --> G["7 · Release and approve:<br/>data deleted; entry<br/>kept as audit record"]
+  end
+  R1 --> R2

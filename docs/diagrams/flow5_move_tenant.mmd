@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow5_move_tenant.mmd -o docs/images/flow5_move_tenant.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Build in new tenant"]
+    direction LR
+    A["1 · New zone live<br/>(flow 1, steps 1–5)"] --> B["2 · New groups,<br/>connection or egress,<br/>in the new tenant"] --> C["3 · Laptop:<br/>zones: [old, new]"] --> D["4 · Merge and release:<br/>client built in both;<br/>credentials stored"]
+  end
+  subgraph R2["Cut over"]
+    direction LR
+    E["5 · Reconcile KPIs<br/>old vs new"] --> F["6 · Switch users and<br/>app; zones: [new];<br/>old keeps data"] --> G["7 · Decommission<br/>approval deletes<br/>old data"]
+  end
+  R1 --> R2

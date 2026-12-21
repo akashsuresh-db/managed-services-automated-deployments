@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow7_migration.mmd -o docs/images/flow7_migration.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Prepare"]
+    direction LR
+    A["1 · Client zone ready<br/>(flow 6, steps 1–4)"] --> B["2 · Sources reachable<br/>from the client<br/>account"] --> C["3 · Laptop: zones:<br/>[current, client_name]"] --> D["4 · Merge and release:<br/>built in both;<br/>credentials stored"]
+  end
+  subgraph R2["Migrate"]
+    direction LR
+    E["5 · History reload if<br/>needed; reconcile<br/>KPIs"] --> F["6 · Cut over users;<br/>zones: [client_name];<br/>current keeps data"] --> G["7 · Decommission<br/>approval deletes data<br/>in the current zone"]
+  end
+  R1 --> R2

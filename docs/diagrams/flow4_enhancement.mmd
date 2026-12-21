@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow4_enhancement.mmd -o docs/images/flow4_enhancement.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Change"]
+    direction LR
+    A["1 · Laptop: edit the<br/>client entry, or<br/>shared code in src/"] --> B["2 · New table:<br/>declare it in<br/>release.yml"] --> C["3 · Laptop: plan<br/>shows exactly which<br/>clients change"] --> D["4 · Pull request:<br/>tests and plans<br/>reviewed"]
+  end
+  subgraph R2["Release"]
+    direction LR
+    E["5 · Merge: CI deploys<br/>and runs in dev"] --> F["6 · Verify KPIs<br/>in dev"] --> G["7 · Release and approve:<br/>prod; hotfix branch<br/>for urgent fixes"]
+  end
+  R1 --> R2

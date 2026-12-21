@@ -334,3 +334,14 @@ def test_direct_connection_requires_settings(monkeypatch):
     monkeypatch.setattr(gen, "_yaml", lambda f, _o=gen._yaml: bad if f == "clients.yml" else _o(f))
     with pytest.raises(AssertionError, match="direct connection needs"):
         gen.load_clients()
+
+
+def test_operators_may_run_platform_jobs_and_client_builds(monkeypatch):
+    rs, envs = render(monkeypatch, "azure_tfo", "prod", clients_override=all_in("azure_tfo"))
+    op = envs["zones"]["azure_tfo"]["governance"]["operators"]
+    for key, job in rs.jobs.items():
+        levels = {(getattr(p.level, "value", p.level), p.group_name) for p in job.permissions or []}
+        assert levels == {("CAN_MANAGE_RUN", op)}, key   # trigger only; definitions stay CI-owned
+    for key, p in rs.pipelines.items():
+        if key.endswith("_medallion"):
+            assert [(getattr(x.level, "value", x.level), x.group_name) for x in p.permissions] == [("CAN_RUN", op)]

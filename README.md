@@ -194,7 +194,7 @@ The template does not use automatic tag assignment, tag propagation, custom clas
 
 1. Create [governed tags](https://docs.databricks.com/aws/en/admin/governed-tags) `client_scope` (allowed value `client_id`) and `release_status` (`client_rls`, `open`, `support`).
 2. Grant `ASSIGN` on both tags only to each zone/env's `deploy_sp` and `release_sp`, and to `gov_admins` ([governed tag permissions](https://docs.databricks.com/aws/en/admin/governed-tags/manage-permissions)).
-3. Create account groups `fp-gov-admins`, `fp-support-active` and `fp-support-all`, or the names set under `governance` in `environments.yml`. Add each `gov_sp` to `fp-gov-admins`.
+3. Create account groups `fp-gov-admins`, `fp-support-active`, `fp-support-all` and `fp-platform-operators`, or the names set under `governance` in `environments.yml`. Add each `gov_sp` to `fp-gov-admins`. Members of `fp-platform-operators` may trigger the platform jobs and client pipelines but cannot change them.
 
 **Once per zone/env**
 
@@ -207,148 +207,491 @@ The template does not use automatic tag assignment, tag propagation, custom clas
 4. For `lakeflow_connect` clients, a Unity Catalog connection per source in each metastore. For `direct` clients, serverless egress to the source host (network policy or network connectivity configuration).
 5. GitHub environments `<zone>_<env>` and `<zone>_<env>_plan`. Each holds the variable `DATABRICKS_HOST` and the secrets `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` of `deploy_sp`. Add required reviewers to every `<zone>_prod` environment.
 
-**Enable a zone**
+**Once per laptop (data engineer)**
 
 ```bash
-# config/environments.yml: replace every <placeholder> of the zone, then:
-databricks bundle validate --strict -t <zone>_dev
-databricks bundle deploy -t <zone>_dev
-databricks bundle run fp_governance_setup -t <zone>_dev     # once per metastore (runs as gov_sp)
-# repeat for <zone>_prod, then add the zone to the repository variable FP_ZONES
+# Databricks CLI v1.25.0 or later, the version the template is tested with (https://docs.databricks.com/aws/en/dev-tools/cli/install), then in the repository root:
+uv venv .venv && uv pip install --python .venv/bin/python databricks-bundles==1.25.0 databricks-sdk pyyaml pytest
+.venv/bin/python -m pytest -q tests          # the same gate CI runs
 ```
+
+**Enable a zone:** flow 6.1.
 
 ---
 
-## 6. Operating the template
+## 6. Process flows
 
-Each change is a pull request. Locally, `databricks bundle validate --strict -t <target>` and `databricks bundle plan -t <target>` show the effect before pushing. After the pull request is opened, CI runs the tests and posts the plan for every enabled zone/env. Merging deploys to dev, and publishing a release deploys to prod. In the commands below, `<target>` is `<zone>_<env>`.
+Seven flows cover the life of every client. Each flow is a sequence of edits to the control files, reviewed in a pull request, followed by `databricks bundle` commands. CI runs the deploy and run commands. People run `validate` and `plan` locally, and trigger the few jobs listed below.
 
-### Onboard a new client
+### 6.0 Conventions used in every flow
 
-1. Create `config/mappings/<client>.yml`. It maps the client's source columns to the contract; copy the mapping of a client with the same `source_type`.
-2. Append the client to `clients:` in `config/clients.yml` with `name`, `source_type`, `mapping` and `release: dev`. Add `zones:` if the client does not use `project.zones`. Choose the ingestion mode (section 3): `connection:` for Lakeflow Connect, or `ingestion: direct` with a `direct:` block of connection settings.
-3. If the client's KPI logic differs, add a `metrics:` override (section 3).
-4. Request the account group `fp-<client>-users` from the identity team (and `fp-<client>-b2b-guests` in `azure_cio`).
-5. Check and deploy:
-   ```bash
-   databricks bundle validate --strict -t <zone>_dev
-   databricks bundle plan -t <zone>_dev          # new catalog, schemas, volume, pipeline, dashboard
-   databricks bundle deploy -t <zone>_dev
-   databricks bundle run fp_orchestrator -t <zone>_dev
-   databricks bundle deploy -t <zone>_dev        # adds the Genie space once the metric views exist
-   ```
-   For a direct connection, the first deploy creates the secret scope `fp_<client>`. The credential owner then stores the source credentials once per zone/env, for example `databricks secrets put-secret fp_<client> client_secret`, before the orchestrator runs.
-   The client's tables are created closed. They are released, and readable only by the client's group, when the orchestrator's release step finishes.
+**Where each step happens**
 
-### Promote a client from dev to prod
+| Label | Meaning |
+|---|---|
+| **Laptop** | A clone of this repository on a feature branch, with the [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install) and the `.venv` from section 5 (once per laptop) |
+| **GitHub** | Pull request, Actions run, environments and repository variables of this repository |
+| **Account console** | The Databricks account of the zone/env (account admin) |
+| **Workspace** | The workspace of the zone/env, opened in a browser |
+| **Identity provider** | Microsoft Entra ID or Google Workspace, where client groups are maintained |
 
-1. In `config/clients.yml`, remove `release: dev` from the client (the default is `prod`).
-2. Merge, then publish a release. CI runs, per enabled zone and after approval:
-   ```bash
-   databricks bundle deploy -t <zone>_prod
-   databricks bundle run fp_orchestrator -t <zone>_prod
-   databricks bundle deploy -t <zone>_prod
-   ```
+**Local authentication.** Create one CLI profile per target, named after the target, against the host in `environments.yml`:
 
-### Modify an existing client
+```bash
+databricks auth login --host <host of the zone/env> --profile <zone>_<env>    # once per target
+databricks bundle validate --strict -t <zone>_<env> -p <zone>_<env>
+```
 
-| Change | Edit | Effect in `bundle plan` |
+The generator refuses a profile whose host differs from the target's host. Local identities need read access to the workspace and its catalogs, and membership of the operators group (`fp-platform-operators`) to trigger jobs. Deploys to dev and prod run only in CI, as the target's `deploy_sp`.
+
+**Commands**
+
+| Command | Run by | What it does |
 |---|---|---|
-| Source column mapping | `config/mappings/<client>.yml` | that client's pipeline configuration only |
-| Custom transformation | `conform: {<entity>: custom/<client>_<entity>.py}` plus the module | that client's pipeline libraries only |
-| KPI logic | `metrics:` override in `clients.yml` | that client's release task only |
-| Genie behaviour | `genie_instructions:` | that client's Genie space only |
-| Licensed entities, currency | `entities:`, `currency:` | that client's pipeline and register task |
-| Pause | `enabled: false` | compute and serving removed, data and access kept |
+| `databricks bundle validate --strict -t <target>` | Laptop, CI | Renders every resource of the target from the control files. Fails on placeholders, a wrong host, unknown keys or invalid client entries |
+| `databricks bundle plan -t <target>` | Laptop, CI | Lists every resource the next deploy creates, updates or deletes. The reviewer checks that only the intended clients change |
+| `databricks bundle deploy --auto-approve -t <target>` | CI | Applies the plan as `deploy_sp`. `--auto-approve` confirms deletions in a non-interactive run; prod data is still protected by `prevent_destroy` |
+| `databricks bundle run fp_orchestrator -t <target>` | CI, operators | Attaches policies, syncs client access, builds and releases every placed client, then runs the isolation checks |
+| `databricks bundle run fp_governance_setup -t <target>` | Operators | Creates the `gov.sec` functions and access table. Once per metastore |
+| `databricks bundle run cl_<client>_medallion -t <target>` | Operators | Rebuilds one client's pipeline |
+| `databricks secrets put-secret fp_<client> <key> -p <target>` | Credential owner (workspace admin) | Prompts for and stores one source credential of a direct-connection client. Only `ingest_sp` holds `READ` on the scope; workspace admins manage it |
 
-Then:
+**Targets and names.** `<target>` is `<zone>_<env>`, for example `azure_tfo_prod`. `<client>` is the catalog name: the lower-snake form of the client's `name`, for example `litware_bank` for "Litware Bank".
+
+**What triggers CI**
+
+| Event in GitHub | CI runs | For |
+|---|---|---|
+| Pull request opened or updated | `pytest`, then `validate` and `plan` | every zone in `FP_ZONES`, dev and prod |
+| Merge to `main` | `deploy`, `run fp_orchestrator`, `deploy` | every zone's dev |
+| Release published | the same three commands, after approval | every zone's prod, one approval per zone |
+
+The second `deploy` creates Genie spaces for clients whose metric views were published by the run before it.
+
+---
+
+### 6.1 First client deployment in a landing zone
+
+Used once per landing zone: the first time the template is deployed to a zone, together with its first client.
+
+![First client deployment](docs/images/flow1_first_deployment.png)
+
+**Step 1** · Account console · account admin
+
+Create the governed tags `client_scope` (value `client_id`) and `release_status` (`client_rls`, `open`, `support`). Grant `ASSIGN` to each env's `deploy_sp` and `release_sp` and to `fp-gov-admins`. Create `fp-gov-admins`, `fp-support-active`, `fp-support-all` and `fp-platform-operators`; add each `gov_sp` to `fp-gov-admins`.
+
+> **Parameters and effect.** Tags carry the release decision that the access policies read. Once per account (section 5).
+
+**Step 2** · Account console, workspace · platform team
+
+Per env: workspace on the env's metastore, storage credential and external location covering `storage_root`, serverless SQL warehouse, five service principals with OAuth secrets and the rights in section 5, secret scope `fp_access`.
+
+> **Parameters and effect.** `deploy_sp` needs `CREATE CATALOG` and the `servicePrincipal/user` role on the other four, so it can set `run_as`.
+
+**Step 3** · Laptop · platform team
+
+Replace every `<placeholder>` of the zone in `config/environments.yml`, then:
+
 ```bash
-databricks bundle plan -t <zone>_dev      # confirm only the intended client changes
-databricks bundle deploy -t <zone>_dev
-databricks bundle run fp_orchestrator -t <zone>_dev
+databricks bundle validate --strict -t <zone>_dev -p <zone>_dev
+databricks bundle validate --strict -t <zone>_prod -p <zone>_prod
 ```
 
-### Change shared logic for all clients
+> **Parameters and effect.** `host`, `account_id`, `metastore_id`, `region`, `warehouse_id`, `storage_root` (`{client}` becomes the catalog name), `identities` (application IDs), `group_template`, `b2b`, `groups_managed_by`, `governance`.
 
-- **Pipelines:** edit `src/pipelines/`.
-- **KPI definitions:** edit `src/metric_views/<view>.yml`.
-- **New table:** add the table to `config/release.yml` in the same pull request. A table missing from the manifest fails CI.
+**Step 4** · GitHub · repository admin
+
+Create environments `<zone>_dev`, `<zone>_dev_plan`, `<zone>_prod`, `<zone>_prod_plan`. Each gets variable `DATABRICKS_HOST` and secrets `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET` of that env's `deploy_sp`. Add required reviewers to `<zone>_prod`. Add the zone to the repository variable `FP_ZONES`.
+
+> **Parameters and effect.** `FP_ZONES` is a JSON list, for example `["azure_tfo"]`. Only listed zones are planned and deployed.
+
+**Step 5** · GitHub, laptop · platform team
+
+Open and merge the pull request. CI deploys the platform resources to dev. Its orchestrator step fails on this first run, because `gov.sec` does not exist yet. Create it, then rerun the orchestrator:
 
 ```bash
-databricks bundle validate --strict -t <zone>_dev
-databricks bundle deploy -t <zone>_dev
-databricks bundle run fp_orchestrator -t <zone>_dev
+databricks bundle run fp_governance_setup -t <zone>_dev -p <zone>_dev
+databricks bundle run fp_orchestrator -t <zone>_dev -p <zone>_dev
 ```
 
-### Offboard a client
+> **Parameters and effect.** `fp_governance_setup` runs as `gov_sp` and creates `gov.sec.client_access`, `client_filter`, `deny_all` and `support_only`. It is needed once per metastore.
 
-1. Delete the client's entry from `config/clients.yml`.
-2. Deploy:
-   ```bash
-   databricks bundle plan -t <zone>_prod     # removes pipeline, jobs tasks, Genie, dashboard, client grants
-   databricks bundle deploy -t <zone>_prod
-   databricks bundle run fp_orchestrator -t <zone>_prod   # deletes its gov.sec.client_access rows
-   ```
-   In prod, the client's catalog, schemas, tables and volume are **retained**, with no client access. In dev, they are removed.
+**Step 6** · Laptop, GitHub · data engineer
 
-### Delete an offboarded client's data
+Add the first client with `release: dev` (flow 6.2, steps 1 to 6). CI builds it in dev.
 
-1. Add an approval under `decommission:` in `config/clients.yml`: `{client: <client>, zone: <zone>, env: prod, approved_by: "<name>", ticket: "<change>"}`.
-2. Deploy:
-   ```bash
-   databricks bundle plan -t <zone>_prod     # shows the catalog and volume deletion for that zone/env only
-   databricks bundle deploy -t <zone>_prod
-   ```
+> **Parameters and effect.** `release: dev` keeps the client out of prod. The prod plan shows no client resources.
 
-### Move a client to another cloud, tenant or its own account
+**Step 7** · GitHub, laptop · release manager
 
-1. Set the client's `zones: [<old_zone>, <new_zone>]` and deploy both zones. The client is built in the new zone from its own sources, because data does not move with a deploy.
-2. After cut-over, set `zones: [<new_zone>]` and deploy both zones again. The old zone keeps the data until a `decommission` approval exists.
+Publish a release and approve `<zone>_prod`. As in dev, the first orchestrator step fails until governance exists:
+
 ```bash
-databricks bundle deploy -t <new_zone>_prod && databricks bundle run fp_orchestrator -t <new_zone>_prod
-databricks bundle deploy -t <old_zone>_prod
+databricks bundle run fp_governance_setup -t <zone>_prod -p <zone>_prod
+databricks bundle run fp_orchestrator -t <zone>_prod -p <zone>_prod
 ```
 
-### Port the solution to a new cloud or a client-owned account
+Promote the client (flow 6.2, step 7).
 
-1. Copy the `client_example` block in `config/environments.yml` to a new zone key, for example `client_litware`. Set `cloud`, `tenant`, the hosts, account, metastore, region, warehouse, `storage_root`, `identities` and `governance` groups.
-2. Add two targets to `databricks.yml`:
-   ```yaml
-   client_litware_dev:
-     variables: {zone: client_litware, env: dev}
-   client_litware_prod:
-     mode: production
-     variables: {zone: client_litware, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
-   ```
-3. Place the client with `zones: [client_litware]` in `config/clients.yml`.
-4. Complete the prerequisites for the new account and zone (section 5), then:
-   ```bash
-   databricks bundle validate --strict -t client_litware_dev
-   databricks bundle deploy -t client_litware_dev
-   databricks bundle run fp_governance_setup -t client_litware_dev
-   databricks bundle run fp_orchestrator -t client_litware_dev
-   ```
-5. Add `client_litware` to `FP_ZONES` so that CI plans and releases it.
+> **Parameters and effect.** The first prod run creates platform resources only; the client follows when `release: dev` is removed.
 
-### Grant time-boxed support access
+
+**Acceptance for the zone.** In dev, a member of `fp-<client>-users` reads rows from `<client>.finance.silver_gl_entries`. A user outside the group reads zero rows. The `isolation_checks` task of `fp_orchestrator` succeeds.
+
+---
+
+### 6.2 New client in an existing zone
+
+![New client](docs/images/flow2_new_client.png)
+
+**Step 1** · Identity provider · identity team
+
+Create `fp-<client>-users`, and `fp-<client>-b2b-guests` in zones with `b2b: true`. Sync both to the Databricks account.
+
+> **Parameters and effect.** Grants reference these groups; a deploy fails if a group does not exist.
+
+**Step 2** · Laptop · data engineer
+
+Create `config/mappings/<client>.yml` by copying a client with the same `source_type`. Append the client to `config/clients.yml`, for example:
+
+```yaml
+- name: Litware Bank
+  source_type: sql_server
+  mapping: litware_bank.yml
+  release: dev
+  ingestion: direct
+  direct: {url: "jdbc:sqlserver://…", tables: {gl_entries: dbo.GL}}
+```
+
+> **Parameters and effect.** `name` → catalog `litware_bank` (never renamed). `source_type`: key in `source_types.yml`. `mapping`: source columns to the contract. `release: dev`: dev only until promoted. `zones`: placement if not `project.zones`. `ingestion`: `lakeflow_connect` (with `connection:`), `direct` (with `direct:` settings, no credentials) or `external`. Optional: `entities`, `currency`, `metrics`, `conform`, `genie_instructions`, `benchmark_opt_in`, `alert_emails`.
+
+**Step 3** · Laptop · data engineer
 
 ```bash
-databricks bundle run fp_support_access -t <zone>_prod \
+databricks bundle validate --strict -t <zone>_dev -p <zone>_dev
+databricks bundle plan -t <zone>_dev -p <zone>_dev
+databricks bundle plan -t <zone>_prod -p <zone>_prod
+```
+
+> **Parameters and effect.** Dev plan: one catalog, two schemas, one volume, one pipeline, one dashboard, a secret scope if `direct`. Prod plan: no change.
+
+**Step 4** · GitHub · reviewer
+
+Open the pull request. Review the test result and the plans in the job summary.
+
+> **Parameters and effect.** The tests check the mapping, the ingestion settings and the absence of credentials.
+
+**Step 5** · GitHub, laptop · CI, credential owner
+
+Merge. CI deploys dev and runs the orchestrator. For a direct connection, store the credentials, then rerun:
+
+```bash
+databricks secrets put-secret fp_<client> username -p <zone>_dev
+databricks secrets put-secret fp_<client> password -p <zone>_dev
+databricks bundle run fp_orchestrator -t <zone>_dev -p <zone>_dev
+```
+
+> **Parameters and effect.** The secret scope exists only after the first deploy, so the client's first ingest fails until the credentials are stored. Keys per connector: REST `api_token` or `client_id` + `client_secret`; JDBC and SFTP `username` + `password` (SFTP also `private_key`); Graph `client_id` + `client_secret`.
+
+**Step 6** · Workspace · client delivery lead
+
+UAT: the client group sees its dashboard, Genie space and rows; others see nothing.
+
+> **Parameters and effect.** KPI differences are fixed through `metrics:` or the mapping (flow 6.4).
+
+**Step 7** · Laptop, GitHub · data engineer, release manager
+
+Delete `release: dev` from the entry, merge, publish a release, approve `<zone>_prod`. For a direct connection, store the prod credentials with `-p <zone>_prod` and run `databricks bundle run fp_orchestrator -t <zone>_prod -p <zone>_prod`.
+
+> **Parameters and effect.** The prod plan shows the same resource set as dev, in the prod metastore.
+
+
+Several clients can be prepared in parallel, one pull request each. They are released together with the next release.
+
+---
+
+### 6.3 Removal of a client
+
+![Removal](docs/images/flow3_removal.png)
+
+**Step 1** · Laptop · data engineer
+
+Delete the client's entry from `config/clients.yml`.
+
+> **Parameters and effect.** To pause instead, set `enabled: false`: compute and serving are removed, data and access are kept.
+
+**Step 2** · Laptop, GitHub · reviewer
+
+```bash
+databricks bundle plan -t <zone>_prod -p <zone>_prod
+```
+
+> **Parameters and effect.** Dev plan deletes the client's catalog and all resources. Prod plan deletes pipeline, tasks, Genie space, dashboard, secret scope and grants, and **keeps** catalog, schemas, tables and volume.
+
+**Step 3** · GitHub · CI, release manager
+
+Merge, then publish a release and approve prod.
+
+> **Parameters and effect.** The orchestrator removes the client's rows from `gov.sec.client_access`, so no person can read the retained data.
+
+**Step 4** · Identity provider · identity team
+
+Retire `fp-<client>-users` and any B2B guest group.
+
+> **Parameters and effect.** Revokes workspace sign-in of the client's users.
+
+**Step 5** · Laptop · data engineer
+
+After the retention period, add under `decommission:`:
+
+```yaml
+- {client: <client>, zone: <zone>, env: prod, approved_by: "<name>", ticket: "<change>"}
+```
+
+> **Parameters and effect.** One entry per zone/env whose data may be deleted. The entry stays as the audit record.
+
+**Step 6** · Laptop, GitHub · reviewer
+
+```bash
+databricks bundle plan -t <zone>_prod -p <zone>_prod
+```
+
+> **Parameters and effect.** The plan deletes that client's catalog and volume in that one target, nothing else.
+
+**Step 7** · GitHub · release manager
+
+Merge, publish a release, approve.
+
+> **Parameters and effect.** Data is deleted only in the named zone/env.
+
+
+---
+
+### 6.4 Enhancement to one client or to every client
+
+![Enhancement](docs/images/flow4_enhancement.png)
+
+**Step 1** · Laptop · data engineer
+
+One client: edit its entry or mapping (table below). Every client: edit `src/pipelines/` or `src/metric_views/<view>.yml`.
+
+> **Parameters and effect.** Shared code changes every client in every zone; client entries change one client.
+
+**Step 2** · Laptop · data engineer
+
+A new table: declare it in `config/release.yml` in the same pull request.
+
+> **Parameters and effect.** Undeclared tables fail CI; a declared `client_rls` table needs exactly one client column.
+
+**Step 3** · Laptop · data engineer
+
+```bash
+databricks bundle validate --strict -t <zone>_dev -p <zone>_dev
+databricks bundle plan -t <zone>_dev -p <zone>_dev
+```
+
+> **Parameters and effect.** Confirms the scope of the change before review.
+
+**Step 4** · GitHub · reviewer
+
+Open the pull request; review tests and plans.
+
+**Step 5** · GitHub · CI
+
+Merge: dev deploy and orchestrator run.
+
+**Step 6** · Workspace · delivery lead
+
+Verify the changed KPIs in dev, for example `SELECT MEASURE(opex) FROM <client>.finance.finance_pnl`.
+
+**Step 7** · GitHub · release manager
+
+Publish a release and approve prod. For an urgent fix: branch from the release tag, open a pull request, publish a release from the branch, then merge it back to `main`.
+
+> **Parameters and effect.** The hotfix runs the same tests and plans.
+
+
+| Change for one client | Edit in `clients.yml` or `config/` | Effect in `bundle plan` |
+|---|---|---|
+| Column mapping | `config/mappings/<client>.yml` | that client's pipeline configuration |
+| Custom transformation | `conform: {<entity>: custom/<client>_<entity>.py}` plus the module | that client's pipeline libraries |
+| KPI logic | `metrics: {finance_pnl: {measures: [{name: opex, expr: "…"}]}}` | that client's release task; same name replaces, new name adds |
+| Genie behaviour | `genie_instructions:` | that client's Genie space |
+| Entities, currency | `entities:`, `currency:` | that client's pipeline and register task |
+| Ingestion | `ingestion:`, `connection:` or `direct:` | that client's ingestion resources |
+
+---
+
+### 6.5 Move a client to another tenant or cloud
+
+Example: from `azure_tfo` to `azure_cio`, because the client now requires Entra B2B guest access. Deploys never copy data: the client is rebuilt in the new zone from its own sources.
+
+![Move a client to another tenant](docs/images/flow5_move_tenant.png)
+
+**Step 1** · All · platform team
+
+The target zone is live (flow 6.1, steps 1 to 5).
+
+**Step 2** · Identity provider, account console · identity and platform teams
+
+Create the client's groups in the new zone (B2B guest group for `azure_cio`). Create a Lakeflow Connect connection, or allow serverless egress for a direct connection, in the new metastore.
+
+> **Parameters and effect.** Connections, groups and secret scopes are per metastore.
+
+**Step 3** · Laptop · data engineer
+
+Set `zones: [azure_tfo, azure_cio]` on the client.
+
+> **Parameters and effect.** Both zones now contain the client.
+
+**Step 4** · Laptop, GitHub · data engineer, release manager
+
+Plan both zones (`plan -t azure_cio_dev`, `plan -t azure_tfo_prod`), merge, publish a release, approve `azure_cio_prod`. Store credentials in the new zone and run `databricks bundle run fp_orchestrator -t azure_cio_prod -p azure_cio_prod`.
+
+> **Parameters and effect.** The old zone's plan shows no change.
+
+**Step 5** · Workspace · delivery lead
+
+Reconcile: the same `MEASURE()` queries return the same values in both zones for the same period.
+
+> **Parameters and effect.** If the source no longer holds history, a one-time historical transfer is agreed separately; the template does not copy data.
+
+**Step 6** · Laptop, GitHub · data engineer
+
+Point users and the Finance Pulse app to the new workspace. Set `zones: [azure_cio]`; merge and release.
+
+> **Parameters and effect.** Old zone prod: compute, serving and access removed, data **retained**.
+
+**Step 7** · Laptop, GitHub · data engineer, approver
+
+`decommission:` entry for `zone: azure_tfo, env: prod`, then release.
+
+> **Parameters and effect.** Deletes the old copy only.
+
+
+---
+
+### 6.6 Deploy a client in its own tenant or cloud
+
+Used when a contract requires the client's own Databricks account. The solution is identical; only the zone values differ.
+
+![Deploy in a client tenant](docs/images/flow6_client_tenant.png)
+
+**Step 1** · Client's account console · client admin, with the platform team
+
+In the client's account: workspaces and metastores for dev and prod, storage, SQL warehouse, governed tags, governance groups and five service principals as in section 5. Share each `deploy_sp` OAuth secret with the Accenture repository admin.
+
+> **Parameters and effect.** The client owns the account and the data; Accenture deploys only through the identities the client grants.
+
+**Step 2** · Laptop · platform team
+
+Copy the `client_example` block in `config/environments.yml` to a new key, for example `client_litware`, and fill every value.
+
+> **Parameters and effect.** `cloud` (`gcp`, `azure`, `aws`) selects the storage scheme; `tenant` labels the client; `groups_managed_by` follows the client's identity provider.
+
+**Step 3** · Laptop · platform team
+
+Add two targets to `databricks.yml`:
+
+```yaml
+client_litware_dev: {variables: {zone: client_litware, env: dev}}
+client_litware_prod: {mode: production, variables: {zone: client_litware, env: prod, protect_data: "true", pause_schedule: UNPAUSED}}
+```
+
+Then `databricks bundle validate --strict -t client_litware_dev -p client_litware_dev`.
+
+> **Parameters and effect.** `mode: production` and `protect_data` protect the client's prod data; `pause_schedule: UNPAUSED` starts the daily build.
+
+**Step 4** · GitHub · repository admin
+
+Environments `client_litware_dev`, `…_dev_plan`, `…_prod`, `…_prod_plan` with the client's `deploy_sp` secrets; reviewers on prod; add `client_litware` to `FP_ZONES`.
+
+> **Parameters and effect.** No credential is shared with other zones.
+
+**Step 5** · Laptop · data engineer
+
+Add the client with `zones: [client_litware]` and `release: dev` (flow 6.2, step 2).
+
+**Step 6** · GitHub, laptop · CI, operators
+
+Merge; CI deploys dev (its first orchestrator step fails until governance exists). Then set up governance, store any direct-connection credentials, build, and run UAT:
+
+```bash
+databricks bundle run fp_governance_setup -t client_litware_dev -p client_litware_dev
+databricks secrets put-secret fp_<client> <key> -p client_litware_dev
+databricks bundle run fp_orchestrator -t client_litware_dev -p client_litware_dev
+```
+
+**Step 7** · GitHub, laptop · release manager
+
+Publish a release, approve `client_litware_prod`, run `fp_governance_setup` once on prod, then remove `release: dev` (flow 6.2, step 7).
+
+
+---
+
+### 6.7 Migrate a current deployment to the client's tenant
+
+Used when a client served from an Accenture zone moves to its own account. It combines flows 6.6 and 6.5.
+
+![Migration to a client tenant](docs/images/flow7_migration.png)
+
+**Step 1** · All · client admin, platform team
+
+Prepare the client-owned zone (flow 6.6, steps 1 to 4) without placing the client yet.
+
+**Step 2** · Client network, account console · client and platform teams
+
+Make the client's sources reachable from the client account: a Lakeflow Connect connection in the client's metastore, or serverless egress for a direct connection.
+
+> **Parameters and effect.** The new zone reads the client's sources directly, not the Accenture copy.
+
+**Step 3** · Laptop · data engineer
+
+Set `zones: [azure_tfo, client_litware]` on the client.
+
+**Step 4** · Laptop, GitHub · data engineer, release manager
+
+Plan both targets, merge, release, approve `client_litware_prod`. Run `fp_governance_setup` once, store credentials, run `fp_orchestrator` in the client zone.
+
+> **Parameters and effect.** The Accenture zone's plan shows no change.
+
+**Step 5** · Workspace · delivery lead
+
+Reconcile KPIs between the two zones. Reload history from the source where it is available; otherwise agree a one-time transfer with the client.
+
+> **Parameters and effect.** The template never copies data between accounts.
+
+**Step 6** · Laptop, GitHub · data engineer
+
+Move users and the app to the client workspace. Set `zones: [client_litware]`; merge and release.
+
+> **Parameters and effect.** The Accenture zone keeps the data with no access.
+
+**Step 7** · Laptop, GitHub · approver
+
+`decommission:` entry for `zone: azure_tfo, env: prod`, then release.
+
+> **Parameters and effect.** Deletes the Accenture copy after the agreed retention.
+
+
+---
+
+### 6.8 Other operations
+
+**Time-boxed support access**
+
+```bash
+databricks bundle run fp_support_access -t <zone>_prod -p <zone>_prod \
   --params action=grant,ticket_id=INC-1234,client=<client>,user_name=<engineer email>,hours=24
-databricks bundle run fp_support_access -t <zone>_prod --params action=revoke,ticket_id=INC-1234
+databricks bundle run fp_support_access -t <zone>_prod -p <zone>_prod --params action=revoke,ticket_id=INC-1234
 ```
-Support tables go in `<client>.support` and should be named after the ticket, for example `inc_1234_analysis`. Revocation, expiry and the safety net drop them.
 
-### Hotfix
+`action`: `grant` or `revoke`. `ticket_id`: the change or incident record. `client`: catalog name. `user_name`: the engineer's email. `hours`: at most 72. Support tables go in `<client>.support` and are named after the ticket, for example `inc_1234_analysis`. Revocation, expiry and the hourly safety net drop them.
 
-1. Branch from the release tag and apply the fix.
-2. Open a pull request: the same tests and plans run.
-3. Publish a release from the branch, approve it per zone, and merge the branch back to `main`.
-
-### Run one client's build
+**Rebuild one client**
 
 ```bash
-databricks bundle run cl_<client>_medallion -t <target>
+databricks bundle run cl_<client>_medallion -t <target> -p <target>
 ```
 
 ---

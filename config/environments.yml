@@ -45,7 +45,8 @@
 #   groups_managed_by    idp = groups are synced from the identity provider (membership
 #                        changes are made there); databricks = account groups that
 #                        access_sp may change (support access jobs)
-#   governance           account-level groups used by the access policies
+#   governance           account-level groups used by the access policies; `operators` may
+#                        trigger the platform jobs and client pipelines (CAN_MANAGE_RUN / CAN_RUN)
 # ─────────────────────────────────────────────────────────────────────────────
 zones:
   gcp_tfo:
@@ -57,7 +58,7 @@ zones:
     group_template: fp-{client}-users
     b2b: false
     groups_managed_by: idp
-    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all, operators: fp-platform-operators}
     envs:
       dev:
         host: https://<gcp-tfo-eu-dev>.gcp.databricks.com
@@ -97,7 +98,7 @@ zones:
     group_template: fp-{client}-users
     b2b: false
     groups_managed_by: idp
-    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all, operators: fp-platform-operators}
     envs:
       dev:
         host: https://<adb-azure-tfo-dev>.azuredatabricks.net
@@ -137,7 +138,7 @@ zones:
     b2b: true                         # client users join as Entra B2B guests
     b2b_group_template: fp-{client}-b2b-guests
     groups_managed_by: idp
-    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all, operators: fp-platform-operators}
     envs:
       dev:
         host: https://<adb-azure-cio-dev>.azuredatabricks.net
@@ -175,7 +176,7 @@ zones:
     group_template: fp-{client}-users
     b2b: false
     groups_managed_by: idp
-    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all, operators: fp-platform-operators}
     envs:
       dev:
         host: https://<aws-tfo-dev>.cloud.databricks.com
@@ -219,7 +220,7 @@ zones:
     group_template: fp-{client}-users
     b2b: false
     groups_managed_by: idp
-    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all, operators: fp-platform-operators}
     envs:
       dev:
         host: https://<client-dev-workspace>.azuredatabricks.net

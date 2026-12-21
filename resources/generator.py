@@ -462,6 +462,8 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
         "libraries": [{"file": {"path": f"{PIPELINE_ROOT}/{lib}"}} for lib in libraries],
         "tags": tags,
         **lz.run_as("ingest_sp"),
+        **({"permissions": [{"level": "CAN_RUN", "group_name": lz.governance["operators"]}]}
+           if lz.governance.get("operators") else {}),
         "configuration": {
             "fp.client_id": n.key,
             "fp.client_name": c["name"],
@@ -638,6 +640,9 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
         "properties": labels,
         **life,
     }))
+    # Operators (platform on-call) may trigger the platform jobs; they cannot change them.
+    run_perm = ({"permissions": [{"level": "CAN_MANAGE_RUN", "group_name": lz.governance["operators"]}]}
+                if lz.governance.get("operators") else {})
     pcat, psch = platform_ref()
     common = {"common_catalog": pcat, "common_schema": psch}
     gov = {"gov_catalog": lz.gov_catalog, "gov_schema": lz.gov_schema}
@@ -649,14 +654,14 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
     release_jobs = _sharded("fp_release_shard", list(releases), shard)
     for key, ids in build_jobs:
         r.add_job(key, Job.from_dict({
-            "name": key, **lz.run_as("ingest_sp"),
+            "name": key, **lz.run_as("ingest_sp"), **run_perm,
             "description": f"Finance Pulse build · {lz.zone}/{lz.env} · {', '.join(ids)}",
             "max_concurrent_runs": 1, "tags": {"fp_component": "build", **labels},
             "tasks": [t for k in ids for t in lanes[k]], **notify,
         }))
     for key, ids in release_jobs:
         r.add_job(key, Job.from_dict({
-            "name": key, **lz.run_as("release_sp"),
+            "name": key, **lz.run_as("release_sp"), **run_perm,
             "description": f"Finance Pulse release (metric views + release tags) · {lz.zone}/{lz.env} · {', '.join(ids)}",
             "max_concurrent_runs": 1, "tags": {"fp_component": "release", **labels},
             "tasks": [releases[k] for k in ids], **notify,
@@ -664,7 +669,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
 
     # Access sync (access_sp): gov.sec.client_access rows for this zone/env = clients.yml.
     r.add_job("fp_access_sync", Job.from_dict({
-        "name": "fp_access_sync", **lz.run_as("access_sp"),
+        "name": "fp_access_sync", **lz.run_as("access_sp"), **run_perm,
         "description": "Writes gov.sec.client_access (client -> group) for every client placed in this zone/env",
         "max_concurrent_runs": 1, "tags": {"fp_component": "access", **labels},
         "tasks": [{"task_key": "sync_client_access", "notebook_task": {
@@ -678,7 +683,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
     after_build = [{"task_key": f"run_{b}"} for b, _ in build_jobs] or [{"task_key": "access_sync"}]
     after_release = [{"task_key": f"run_{k}"} for k, _ in release_jobs] or [{"task_key": "access_sync"}]
     r.add_job("fp_orchestrator", Job.from_dict({
-        "name": "fp_orchestrator", **lz.run_as("deploy_sp"),
+        "name": "fp_orchestrator", **lz.run_as("deploy_sp"), **run_perm,
         "description": (f"Finance Pulse daily run ({lz.zone}/{lz.env}): setup -> access policies -> "
                         "access sync -> build -> release -> isolation checks -> benchmarks"),
         "max_concurrent_runs": 1, "tags": {"fp_component": "orchestrator", **labels},
@@ -712,7 +717,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
     # Governance audit (release_sp, hourly): recheck released tables, alert on tag changes
     # by people, catalogs created outside the deploy SP, and tables still closed after N hours.
     r.add_job("fp_governance_audit", Job.from_dict({
-        "name": "fp_governance_audit", **lz.run_as("release_sp"),
+        "name": "fp_governance_audit", **lz.run_as("release_sp"), **run_perm,
         "description": "Recheck release tags; alert on manual tag changes, unmanaged catalogs, tables left closed",
         "max_concurrent_runs": 1, "tags": {"fp_component": "governance", **labels},
         "schedule": {"quartz_cron_expression": "0 15 * * * ?", "timezone_id": "UTC", "pause_status": pause},
@@ -732,7 +737,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
                       "support_schema": lz.support_schema, "catalogs": catalogs,
                       "secret_scope": "fp_access"}
     r.add_job("fp_support_access", Job.from_dict({
-        "name": "fp_support_access", **lz.run_as("access_sp"),
+        "name": "fp_support_access", **lz.run_as("access_sp"), **run_perm,
         "description": "Time-boxed support access on a ticket: action=grant|revoke, ticket_id, client, user_name, hours",
         "tags": {"fp_component": "support", **labels},
         "parameters": [{"name": p, "default": d} for p, d in
@@ -743,7 +748,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
         **notify,
     }))
     r.add_job("fp_support_safety_net", Job.from_dict({
-        "name": "fp_support_safety_net", **lz.run_as("access_sp"),
+        "name": "fp_support_safety_net", **lz.run_as("access_sp"), **run_perm,
         "description": "Hourly: revoke expired support access and drop support tables older than the retention",
         "max_concurrent_runs": 1, "tags": {"fp_component": "support", **labels},
         "schedule": {"quartz_cron_expression": "0 45 * * * ?", "timezone_id": "UTC", "pause_status": pause},
@@ -757,7 +762,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
 
     # Governance setup (gov_sp, member of gov_admins): gov.sec objects, once per metastore.
     r.add_job("fp_governance_setup", Job.from_dict({
-        "name": "fp_governance_setup", **lz.run_as("gov_sp"),
+        "name": "fp_governance_setup", **lz.run_as("gov_sp"), **run_perm,
         "description": "Creates gov.sec (client_access, support_access, client_filter, deny_all, support_only)",
         "max_concurrent_runs": 1, "tags": {"fp_component": "governance", **labels},
         "tasks": [{"task_key": "governance_setup", "notebook_task": {

@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow1_first_deployment.mmd -o docs/images/flow1_first_deployment.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Prepare the zone"]
+    direction LR
+    A["1 · Account admin:<br/>governed tags,<br/>governance groups"] --> B["2 · Platform team:<br/>workspace, storage,<br/>warehouse, 5 SPs"] --> C["3 · Laptop: fill<br/>environments.yml,<br/>validate"] --> D["4 · GitHub: four<br/>environments,<br/>FP_ZONES"]
+  end
+  subgraph R2["First client"]
+    direction LR
+    E["5 · Merge: platform<br/>deployed to dev;<br/>governance setup"] --> F["6 · First client<br/>release: dev,<br/>built and accepted"] --> G["7 · Release: prod<br/>governance setup,<br/>client promoted"]
+  end
+  R1 --> R2

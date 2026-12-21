@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/flow6_client_tenant.mmd -o docs/images/flow6_client_tenant.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Client-owned zone"]
+    direction LR
+    A["1 · Client admin: account,<br/>workspace, metastore,<br/>tags, groups, 5 SPs"] --> B["2 · Laptop: copy<br/>client_example to<br/>client_name zone"] --> C["3 · Laptop: two targets<br/>in databricks.yml;<br/>validate"] --> D["4 · GitHub: four<br/>environments with<br/>the client's SP secrets"]
+  end
+  subgraph R2["Deploy"]
+    direction LR
+    E["5 · Place the client:<br/>zones: [client_name],<br/>release: dev"] --> F["6 · Merge: dev deploy,<br/>governance setup,<br/>UAT"] --> G["7 · Release and approve:<br/>prod in the client's<br/>own account"]
+  end
+  R1 --> R2
