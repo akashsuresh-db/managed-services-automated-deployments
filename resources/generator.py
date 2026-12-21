@@ -43,6 +43,7 @@ from databricks.bundles.genie_spaces import GenieSpace
 from databricks.bundles.jobs import Job
 from databricks.bundles.pipelines import Pipeline
 from databricks.bundles.schemas import Schema
+from databricks.bundles.secret_scopes import SecretScope
 from databricks.bundles.volumes import Volume
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,7 +51,7 @@ CONFIG = ROOT / "config"
 METRIC_VIEW_DIR = ROOT / "src" / "metric_views"
 PIPELINE_ROOT = "src/pipelines"
 ALL_ENTITIES = ("gl_entries", "ap_invoices")
-INGESTION_MODES = ("lakeflow_connect", "api_pull", "external")
+INGESTION_MODES = ("lakeflow_connect", "direct", "external")
 PLATFORM_KEY = "platform_control"
 DUTIES = ("deploy_sp", "ingest_sp", "release_sp", "access_sp", "gov_sp")
 ACCOUNT_HOSTS = {"aws": "https://accounts.cloud.databricks.com",
@@ -124,6 +125,12 @@ def load_clients() -> list[dict]:
         st = registry[c["source_type"]]
         c.setdefault("ingestion", st["default_ingestion"])
         assert c["ingestion"] in INGESTION_MODES, f"{key}: bad ingestion {c['ingestion']}"
+        if c["ingestion"] == "direct":
+            assert st.get("direct_ingest"), f"{key}: source_type {c['source_type']} has no direct_ingest connector"
+            c["direct"] = c.get("direct") or {}
+            assert isinstance(c["direct"], dict), f"{key}: direct must be a mapping"
+            missing = [k for k in st.get("direct_requires", []) if not c["direct"].get(k)]
+            assert not missing, f"{key}: direct connection needs {missing}"
         conform = c.get("conform") or {}
         c["conform"] = conform if isinstance(conform, dict) else {}
         c["metrics"] = c.get("metrics") or {}
@@ -427,6 +434,16 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
     elif ingestion == "lakeflow_connect":
         ingestion = "external"  # files arrive in landing via a connector / storage sync
 
+    # 2b · Direct connection: one secret scope per client holds its source credentials.
+    #     Only ingest_sp reads it; the credential owner writes the values once with
+    #     `databricks secrets put-secret`. No credential is ever stored in the repository.
+    scope = (c.get("direct") or {}).get("secret_scope") or f"fp_{n.key}"
+    if ingestion == "direct":
+        r.add_secret_scope(f"{n.rkey}_source", SecretScope.from_dict({
+            "name": scope,
+            "permissions": [{"level": "READ", "service_principal_name": ingest}],
+        }))
+
     # 3 · Medallion pipeline (run as ingest_sp): source-specific bronze + mapping/custom silver.
     st = sources[c["source_type"]]
     custom = c["conform"]
@@ -515,12 +532,15 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
         },
     }
     ingest_task = {"task_key": f"ingest_{n.key}", "depends_on": [{"task_key": register["task_key"]}]}
-    if ingestion == "api_pull":
+    if ingestion == "direct":
+        # Direct connection: the source type's connector notebook (REST API, JDBC, Microsoft
+        # Graph, SFTP) reads the source with credentials from the client's own secret scope
+        # and lands raw data in the landing volume, where bronze reads it unchanged.
         ingest_task["notebook_task"] = {
-            "notebook_path": "src/notebooks/ingest_rest_api.py",
-            "base_parameters": {"client_id": n.key, "landing_path": n.landing,
-                                "entities": ",".join(c["entities"]),
-                                "secret_scope": f"fp_{n.key}", "base_url": c.get("api_base_url", "")},
+            "notebook_path": st["direct_ingest"],
+            "base_parameters": {"client_id": n.key, "source_type": c["source_type"],
+                                "landing_path": n.landing, "entities": ",".join(c["entities"]),
+                                "secret_scope": scope, "source": json.dumps(c["direct"], sort_keys=True)},
         }
     elif lfc_pipeline_key:
         ingest_task["pipeline_task"] = {"pipeline_id": f"${{resources.pipelines.{lfc_pipeline_key}.id}}"}

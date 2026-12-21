@@ -286,3 +286,51 @@ def test_release_task_carries_client_metric_views(monkeypatch):
     assert pnl["source"] == "fabrikam_logistics.finance.silver_gl_entries"
     opex = next(m for m in pnl["measures"] if m["name"] == "opex")
     assert "'OTHER'" in opex["expr"], "client override replaces the shared measure"
+
+
+def _direct_client(**direct):
+    base = next(c for c in gen.load_clients() if c["key"] == "adventure_works")
+    return {**base, "zones": ["azure_tfo"], "ingestion": "direct",
+            "direct": direct or {"url": "jdbc:sqlserver://h:1433;databaseName=d", "tables": {
+                "gl_entries": "dbo.GL", "ap_invoices": "dbo.AP"}}}
+
+
+def _tasks(rs):
+    return {t.task_key: t for j in rs.jobs.values() for t in (j.tasks or [])}
+
+
+def test_direct_connection_runs_connector_as_ingest_sp(monkeypatch):
+    rs, envs = render(monkeypatch, "azure_tfo", "prod", clients_override=[_direct_client()])
+    ids = _ids(envs, "azure_tfo", "prod")
+    task = _tasks(rs)["ingest_adventure_works"]
+    assert task.notebook_task.notebook_path == "src/ingest/jdbc_extract.py"
+    params = task.notebook_task.base_parameters
+    assert params["secret_scope"] == "fp_adventure_works"
+    assert json.loads(params["source"])["tables"]["gl_entries"] == "dbo.GL"
+    scope = rs.secret_scopes["cl_adventure_works_source"]
+    assert scope.name == "fp_adventure_works"
+    assert [(getattr(p.level, "value", p.level), p.service_principal_name) for p in scope.permissions] == [
+        ("READ", ids["ingest_sp"])], "only ingest_sp may read source credentials"
+    assert sorted(rs.pipelines) == ["cl_adventure_works_medallion"], "direct needs no Lakeflow Connect pipeline"
+
+
+def test_no_secret_scope_without_direct_connection(monkeypatch):
+    base = next(c for c in gen.load_clients() if c["key"] == "adventure_works")
+    rs, _ = render(monkeypatch, "azure_tfo", "prod", clients_override=[{**base, "zones": ["azure_tfo"]}])
+    assert not rs.secret_scopes
+    assert "ingest_adventure_works" not in _tasks(rs), "external files need no ingest task"
+
+
+def test_rest_api_client_uses_direct_connection(monkeypatch):
+    rs, _ = render(monkeypatch, "azure_cio", "prod", clients_override=all_in("azure_cio"))
+    task = _tasks(rs)["ingest_tailspin_health"]
+    assert task.notebook_task.notebook_path == "src/ingest/rest_api.py"
+    assert "cl_tailspin_health_source" in rs.secret_scopes
+
+
+def test_direct_connection_requires_settings(monkeypatch):
+    doc = gen._yaml("clients.yml")
+    bad = {**doc, "clients": [{**doc["clients"][-1], "ingestion": "direct", "direct": {"url": "jdbc:x"}}]}
+    monkeypatch.setattr(gen, "_yaml", lambda f, _o=gen._yaml: bad if f == "clients.yml" else _o(f))
+    with pytest.raises(AssertionError, match="direct connection needs"):
+        gen.load_clients()

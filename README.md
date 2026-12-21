@@ -12,7 +12,7 @@ Every operation is an edit to a control file on a feature branch, followed by pl
 |---|---|
 | **Multi-cloud** | GCP, Azure and AWS, across many accounts and regions. |
 | **Multi-tenant** | The TFO internal tenant, the CIO tenant when a client mandates Entra B2B guest access, and **client-owned** Databricks accounts when a contract requires it. |
-| **Multi-client** | Each client is a separate engagement with confidential financial data. The target is 100 clients onboarded in three months. |
+| **Multi-client** | Each client is a separate engagement with confidential financial data. Clients are onboarded several at a time, whenever contracts start, toward a portfolio of hundreds. |
 | **Multi-environment** | Dev and prod sit in separate metastores and regions, and in some landing zones in separate accounts. Unity Catalog objects are never shared between dev and prod. |
 
 A **landing zone** is one cloud × tenant combination. Each zone has a dev and a prod environment, and each environment has its own workspace, metastore, storage and service principals.
@@ -75,16 +75,18 @@ config/
   clients.yml            MASTER CONTROL FILE: clients, placement, release stage, KPI
                          overrides, pause, decommission approvals
   release.yml            DATA RELEASE MANIFEST: governed tags, release status per table
-  source_types.yml       ingestion pattern registry
+  source_types.yml       ingestion pattern registry: bronze reader, default ingestion mode,
+                         direct connector and its required settings per source type
   mappings/<client>.yml  per-client source columns -> canonical silver contract
 resources/generator.py   renders every per-client and platform resource for the target
 src/
+  ingest/                direct connectors: rest_api, jdbc_extract, graph_api, sftp_pull
   pipelines/bronze/      one module per source type (shared)
   pipelines/silver/      mapping-driven conform + custom/<client>_<entity>.py overrides
   pipelines/fp_lib/      canonical contract (one `client` column), expectations
   metric_views/          GOLD: shared metric view definitions (finance_pnl, ap_payables)
   dashboards/            AI/BI dashboard template over the metric views
-  notebooks/             registration, REST ingest, access policies, release tagging,
+  notebooks/             registration, access policies, release tagging,
                          access sync, governance audit, support access, isolation
                          checks, cross-client benchmark
 databricks.yml           bundle, variables, ten targets <zone>_<env>
@@ -98,11 +100,25 @@ tests/                   CI gates: control files, release manifest and tagging r
 | Per client | Per zone/env |
 |---|---|
 | Catalog `<client>` with schemas `finance` and `support`, and a `landing` volume | Catalog `finance_pulse_platform.control`: registry, run log, isolation results, governance findings, benchmarks |
-| Lakeflow Connect gateway and ingestion pipeline, or a REST ingest task | `fp_orchestrator`: policies → access sync → build → release → checks → benchmark |
+| Ingestion by mode: Lakeflow Connect gateway and pipeline, a direct-connection task with its secret scope, or none for delivered files | `fp_orchestrator`: policies → access sync → build → release → checks → benchmark |
 | Serverless medallion pipeline (bronze → silver) | `fp_build_shard_NN` and `fp_release_shard_NN`, at most 100 clients each |
 | Gold metric views `finance_pnl` and `ap_payables` | `fp_access_sync`, `fp_governance_audit`, `fp_support_access`, `fp_support_safety_net`, `fp_governance_setup` |
 | Genie space and AI/BI dashboard over the metric views | |
 | Grants for the client group(s) and the duty service principals | |
+
+### Ingestion modes
+
+Each client's `ingestion` selects how data reaches its landing volume or bronze; the default comes from its `source_type`. Every mode lands data in the same shape, so the bronze reader, silver contract and metric views are identical whichever mode a client uses.
+
+| Mode | Use when | What the template deploys | Runs as |
+|---|---|---|---|
+| `lakeflow_connect` | A managed connector exists for the source and a Unity Catalog connection exists in the metastore (`connection:` block) | Ingestion gateway and managed ingestion pipeline writing `lfc_<entity>` | `ingest_sp` |
+| `direct` | No managed connector or connection is available, or the source is a client API: REST APIs, JDBC databases, Microsoft Graph, SFTP servers | Ingest task running the source type's connector in `src/ingest/`, and a secret scope `fp_<client>` readable only by `ingest_sp` | `ingest_sp` |
+| `external` | The client or a storage sync delivers files | No ingest task; Auto Loader reads the landing volume | `ingest_sp` |
+
+A direct connection keeps two kinds of value apart. Connection settings (`direct:` in `clients.yml`, for example `base_url` and `endpoints`, or `url`, `tables` and `watermark_column`) are reviewed in the pull request. Credentials are written once to the client's secret scope by the credential owner and never appear in the repository; a CI test rejects credential-like keys in `direct:`. `direct_requires` in `source_types.yml` lists the settings each connector needs, and the generator refuses a client that omits one. Serverless egress to the source must be allowed by the workspace's network policy or [network connectivity configuration](https://docs.databricks.com/aws/en/security/network/serverless-network-security/).
+
+A new kind of direct source is one connector notebook in `src/ingest/` and one `source_types.yml` entry, then reused by every client of that type.
 
 ### Gold layer: metric views
 
@@ -208,7 +224,7 @@ The template does not use automatic tag assignment, tag propagation, custom clas
    - `deploy_sp` needs `CREATE CATALOG` on the metastore, and the `servicePrincipal/user` role on the other four, so that it can set `run_as`.
    - `release_sp` needs `SELECT` on `system.access.audit`.
    - Store the OAuth secret of `access_sp` in the secret scope `fp_access` (`client_id`, `client_secret`). Grant `access_sp` group-manager rights on `fp-support-active` and the client groups when `groups_managed_by: databricks`.
-4. Lakeflow Connect connections for database and SaaS sources. Connections are per metastore.
+4. For `lakeflow_connect` clients, a Unity Catalog connection per source in each metastore. For `direct` clients, serverless egress to the source host (network policy or network connectivity configuration).
 5. GitHub environments `<zone>_<env>` and `<zone>_<env>_plan`. Each holds the variable `DATABRICKS_HOST` and the secrets `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` of `deploy_sp`. Add required reviewers to every `<zone>_prod` environment.
 
 **Enable a zone**
@@ -230,7 +246,7 @@ Each change is a pull request. Locally, `databricks bundle validate --strict -t 
 ### Onboard a new client
 
 1. Create `config/mappings/<client>.yml`. It maps the client's source columns to the contract; copy the mapping of a client with the same `source_type`.
-2. Append the client to `clients:` in `config/clients.yml` with `name`, `source_type`, `mapping` and `release: dev`. Add `zones:` if the client does not use `project.zones`, and add `connection:` for Lakeflow Connect sources.
+2. Append the client to `clients:` in `config/clients.yml` with `name`, `source_type`, `mapping` and `release: dev`. Add `zones:` if the client does not use `project.zones`. Choose the ingestion mode (section 3): `connection:` for Lakeflow Connect, or `ingestion: direct` with a `direct:` block of connection settings.
 3. If the client's KPI logic differs, add a `metrics:` override (section 3).
 4. Request the account group `fp-<client>-users` from the identity team (and `fp-<client>-b2b-guests` in `azure_cio`).
 5. Check and deploy:
@@ -241,6 +257,7 @@ Each change is a pull request. Locally, `databricks bundle validate --strict -t 
    databricks bundle run fp_orchestrator -t <zone>_dev
    databricks bundle deploy -t <zone>_dev        # adds the Genie space once the metric views exist
    ```
+   For a direct connection, the first deploy creates the secret scope `fp_<client>`. The credential owner then stores the source credentials once per zone/env, for example `databricks secrets put-secret fp_<client> client_secret`, before the orchestrator runs.
    The client's tables are created closed. They are released, and readable only by the client's group, when the orchestrator's release step finishes.
 
 ### Promote a client from dev to prod
@@ -377,7 +394,7 @@ flowchart LR
 | Architecture layer | Produced by the template |
 |---|---|
 | Sources (data lake, databases, SharePoint, client applications, SFTP) | `source_types.yml` registers each pattern; a client's `source_type` selects one |
-| Integration (Lakeflow Connect or custom ingestion) | Lakeflow Connect gateway and pipeline per client, REST ingest task, or landing volume |
+| Integration (Lakeflow Connect, direct connection or file delivery) | Lakeflow Connect gateway and pipeline, a direct-connection task (REST API, JDBC, Microsoft Graph, SFTP) with a per-client secret scope, or the landing volume |
 | Catalog per client (bronze → silver → gold) | Catalog `<client>`; bronze and silver in one serverless pipeline; gold metric views |
 | Serving (SQL warehouse, dashboards, Genie) | Per client Genie space and dashboard over its metric views |
 | Finance Pulse backend and React app | Deployed separately; the `v_my_client` routing view resolves a user's client by group membership |
@@ -399,6 +416,7 @@ flowchart LR
 - **Identity.** Account-level groups `fp-{client}-users` and `fp-{client}-b2b-guests`. Five service principals per zone/env, one per duty.
 - **Governed tags.** Created and permissioned once per account by an account admin; the bundle applies them but does not create them.
 - **Data.** Deploys never move data. Prod data is retained until a decommission approval names the client, zone and environment. Disaster recovery is not covered.
+- **Ingestion.** Lakeflow Connect where a managed connector and connection exist; otherwise a direct connection from serverless compute, or file delivery to the landing volume.
 - **Compute.** Serverless pipelines and jobs, and one SQL warehouse per zone/env. ABAC-protected tables require serverless or Databricks Runtime 16.4 and above.
 - **Application.** The Finance Pulse backend and React application are deployed separately.
 - **Environments.** Dev and prod. A test environment is one more `envs` entry and target pair per zone.

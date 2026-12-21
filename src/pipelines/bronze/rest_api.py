@@ -1,5 +1,5 @@
 """
-BRONZE · REST API (paginated JSON envelopes written by src/notebooks/ingest_rest_api.py).
+BRONZE · REST API (paginated JSON envelopes written by src/ingest/rest_api.py (direct connection)).
 Landing: <landing>/rest_api/<entity>/page_*.json  — {"page": n, "next": url|null, "data": [record...]}
 Records keep their nested shape in bronze (e.g. account.code, amount.value).
 """

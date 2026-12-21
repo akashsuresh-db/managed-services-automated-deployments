@@ -1,4 +1,5 @@
 """CI gate: control file, landing zones, placement and mappings are consistent before any deploy."""
+import json
 import sys
 from pathlib import Path
 
@@ -93,3 +94,27 @@ def test_lakeflow_connect_block_complete(c):
     if conn:
         assert {"name", "source_catalog", "source_schema", "tables"} <= set(conn)
         assert set(c["entities"]) <= set(conn["tables"])
+
+
+@pytest.mark.parametrize("st", sorted(SOURCES))
+def test_direct_connector_exists_and_declares_requirements(st):
+    spec = SOURCES[st]
+    if spec.get("direct_ingest"):
+        assert (ROOT / spec["direct_ingest"]).is_file(), spec["direct_ingest"]
+        assert spec.get("direct_requires"), f"{st}: direct_ingest without direct_requires"
+
+
+@pytest.mark.parametrize("c", [c for c in CLIENTS if c["ingestion"] == "direct"], ids=lambda c: c["key"])
+def test_direct_block_has_no_credentials(c):
+    """Direct connections carry settings only; credentials live in the client's secret scope."""
+    keys = set()
+    stack = [c["direct"]]
+    while stack:
+        d = stack.pop()
+        for k, v in d.items():
+            keys.add(k.lower())
+            if isinstance(v, dict):
+                stack.append(v)
+    bad = {k for k in keys if any(w in k for w in ("password", "secret", "api_key", "private_key"))
+           or k in ("token", "api_token", "access_token")}
+    assert not bad, f"{c['key']}: credential keys {sorted(bad)} belong in the secret scope"

@@ -4,13 +4,23 @@
 #   bronze_module        SDP file that reads the landed data into bronze_<entity>
 #   landing_format       file format in the client landing volume (Auto Loader)
 #   reader_options       Auto Loader options
-#   default_ingestion    how data reaches landing/bronze in production
+#   default_ingestion    how data reaches landing/bronze in production:
+#                          lakeflow_connect  managed connector (needs a UC connection per metastore)
+#                          direct            connector notebook below calls the source directly
+#                                            (REST API, JDBC, Microsoft Graph, SFTP); credentials
+#                                            in the client's secret scope
+#                          external          files delivered to the landing volume by the client
+#                                            or a storage sync
+#   direct_ingest        connector notebook used when a client sets `ingestion: direct`
+#   direct_requires      keys the client's `direct:` block must set
 #   production_pattern   documentation of the real connector
 sharepoint_list:
   bronze_module: bronze/sharepoint_list.py
   landing_format: json
   reader_options: {multiLine: "true", cloudFiles.inferColumnTypes: "true"}  # keep arrays/structs
   default_ingestion: lakeflow_connect
+  direct_ingest: src/ingest/graph_api.py
+  direct_requires: [tenant_id, site_id, lists]
   production_pattern: >
     Lakeflow Connect SharePoint connector (files) or Microsoft Graph API
     /sites/{site}/lists/{list}/items?expand=fields (lists) landed as JSON pages.
@@ -20,15 +30,20 @@ sql_server:
   landing_format: parquet
   reader_options: {}
   default_ingestion: lakeflow_connect
+  direct_ingest: src/ingest/jdbc_extract.py
+  direct_requires: [url, tables]
   production_pattern: >
     Lakeflow Connect SQL Server: ingestion gateway (CDC / change tracking) +
     managed ingestion pipeline writing lfc_<entity> streaming tables into the client schema.
+    Direct: incremental JDBC extract on a watermark column, landed as Parquet.
 
 sftp_csv:
   bronze_module: bronze/sftp_csv.py
   landing_format: csv
   reader_options: {header: "true", sep: ";", cloudFiles.inferColumnTypes: "false"}  # all strings
   default_ingestion: lakeflow_connect
+  direct_ingest: src/ingest/sftp_pull.py
+  direct_requires: [host, paths]
   production_pattern: >
     Lakeflow Connect SFTP connector, or the client's SFTP drop synced to a cloud
     storage external location that Auto Loader reads directly.
@@ -37,7 +52,10 @@ rest_api:
   bronze_module: bronze/rest_api.py
   landing_format: json
   reader_options: {multiLine: "true", cloudFiles.inferColumnTypes: "true"}  # keep arrays/structs
-  default_ingestion: api_pull
+  default_ingestion: direct
+  direct_ingest: src/ingest/rest_api.py
+  direct_requires: [base_url]
   production_pattern: >
-    PySpark notebook task (src/notebooks/ingest_rest_api.py) pages through the API
-    with an OAuth secret from a per-client secret scope and lands JSON envelopes.
+    Direct connection: notebook task (src/ingest/rest_api.py) pages through the API
+    with a bearer token or OAuth client credentials from the client's secret scope
+    and lands JSON envelopes.

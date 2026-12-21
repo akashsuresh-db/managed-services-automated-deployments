@@ -25,7 +25,11 @@
 #   source_type   key in config/source_types.yml
 #   mapping       file in config/mappings/ : source columns -> canonical silver contract
 #   conform       optional {entity: custom/<module>.py} silver override
-#   ingestion     lakeflow_connect | api_pull | external (default from source_types.yml)
+#   ingestion     lakeflow_connect | direct | external (default from source_types.yml).
+#                 direct = the template calls the source itself (REST API, JDBC, Microsoft
+#                 Graph, SFTP) with credentials from the client's secret scope fp_<catalog>
+#   direct        connection settings for ingestion: direct (no credentials), e.g.
+#                 {base_url, endpoints} or {url, tables, watermark_column}
 #   metrics       optional per-client KPI logic: {metric_view: {measures|dimensions: [...]}}.
 #                 An entry with an existing name replaces the shared definition in
 #                 src/metric_views/<metric_view>.yml; a new name adds a KPI for this client.
@@ -69,6 +73,11 @@ clients:
     source_type: rest_api          # SaaS finance app, paginated REST API
     mapping: tailspin_health.yml
     entities: [gl_entries]         # AP module not licensed by this client
+    ingestion: direct              # no managed connector: the template calls the API itself
+    direct:                        # connection settings only; credentials are in fp_tailspin_health
+      base_url: https://api.tailspin-health.example
+      auth: oauth_client_credentials
+      token_url: https://login.tailspin-health.example/oauth2/token
     zones: [azure_cio]             # client-level placement: Azure tenant with B2B guests
 
   - name: Fabrikam Logistics
@@ -92,6 +101,12 @@ clients:
     source_type: sql_server
     mapping: adventure_works.yml
     currency: EUR
+    # Direct JDBC connection when no Lakeflow Connect connection is available:
+    # ingestion: direct
+    # direct:
+    #   url: jdbc:sqlserver://<host>:1433;databaseName=<db>;encrypt=true
+    #   tables: {gl_entries: dbo.GLJournalLine, ap_invoices: dbo.APInvoice}
+    #   watermark_column: ModifiedAt
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DECOMMISSION APPROVALS — the only way to delete a client's DATA in a protected (prod)
