@@ -2,6 +2,8 @@
 
 This repository is a [Declarative Automation Bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/) template. It deploys the Finance Pulse managed-services solution, meaning its ingestion, medallion pipelines, Genie spaces, AI/BI dashboards, jobs and access grants, to **any client, any cloud, any tenant and any environment** from one code base. Three control files describe where each client runs and what is specific to it. A Python generator turns them into every Databricks resource, and one release pipeline promotes the same artefact from development to production. Deployments carry code and configuration only. Client data never moves with a deploy.
 
+An animated overview deck of the same storyline is in [`docs/finance-pulse-deployment-template.html`](docs/finance-pulse-deployment-template.html). Download it and open it in a browser; click or press → to step through each diagram.
+
 ---
 
 ## 1. Current state: the deployment surface
