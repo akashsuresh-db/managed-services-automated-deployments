@@ -1,9 +1,11 @@
 """
-Canonical silver/gold contract shared by ALL clients.
+Canonical silver contract shared by ALL clients.
 
 Bronze is client-specific (raw source shape). Silver must match this contract exactly,
-whatever the source, so the common gold code and every Genie space/dashboard work
+whatever the source, so the common gold metric views and every Genie space/dashboard work
 unchanged for every client.
+Every silver table carries exactly one client column, `client`, which the release job
+tags client_scope = client_id (Secure by Design, Policy B).
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import (DateType, DecimalType, StringType, StructField,
                                StructType, TimestampType)
 
-from fp_lib.contract_spec import CONTRACT_SPEC, KEYS  # noqa: E402
+from fp_lib.contract_spec import CLIENT_COLUMN, CONTRACT_SPEC, KEYS, SYSTEM_COLUMNS_SPEC  # noqa: E402
 
 AMOUNT = DecimalType(18, 2)
 ACCOUNT_CATEGORIES = ("REVENUE", "COGS", "OPEX", "OTHER")
@@ -21,11 +23,8 @@ CONTRACTS: dict[str, StructType] = {
     e: StructType([StructField(n, _TYPES[t], nullable) for n, t, nullable in cols])
     for e, cols in CONTRACT_SPEC.items()
 }
-SYSTEM_COLUMNS = [
-    StructField("client_id", StringType(), False),
-    StructField("source_type", StringType()),
-    StructField("_ingested_at", TimestampType()),
-]
+_TYPES_SYS = {**_TYPES, "timestamp": TimestampType()}
+SYSTEM_COLUMNS = [StructField(n, _TYPES_SYS[t], nullable) for n, t, nullable in SYSTEM_COLUMNS_SPEC]
 
 EXPECTATIONS = {
     "gl_entries": {
@@ -54,7 +53,7 @@ def enforce(df: DataFrame, entity: str, client_id: str, source_type: str) -> Dat
         raise ValueError(f"[{client_id}] {entity} conform is missing contract columns {missing}")
     cols: list[Column] = [F.col(f.name).cast(f.dataType).alias(f.name) for f in CONTRACTS[entity].fields]
     ingested = F.col("_ingested_at") if "_ingested_at" in df.columns else F.current_timestamp()
-    return df.select(*cols, F.lit(client_id).alias("client_id"),
+    return df.select(*cols, F.lit(client_id).alias(CLIENT_COLUMN),
                      F.lit(source_type).alias("source_type"),
                      ingested.cast(TimestampType()).alias("_ingested_at"))
 

@@ -4,21 +4,27 @@
    "name": "kpi",
    "displayName": "KPI monthly",
    "queryLines": [
-    "SELECT * FROM gold_kpi_monthly WHERE fiscal_period >= date_format(add_months(current_date(), -12), 'yyyy-MM')"
+    "WITH p AS (SELECT fiscal_period, MEASURE(revenue) AS revenue, MEASURE(net_income) AS net_income, ",
+    "MEASURE(gross_margin_pct) AS gross_margin_pct FROM finance_pnl GROUP BY fiscal_period), ",
+    "a AS (SELECT fiscal_period, MEASURE(avg_days_to_pay) AS avg_days_to_pay FROM ap_payables GROUP BY fiscal_period) ",
+    "SELECT p.*, a.avg_days_to_pay FROM p LEFT JOIN a USING (fiscal_period) ",
+    "WHERE p.fiscal_period >= date_format(add_months(current_date(), -12), 'yyyy-MM')"
    ]
   },
   {
    "name": "pnl",
    "displayName": "P&L monthly",
    "queryLines": [
-    "SELECT * FROM gold_pnl_monthly WHERE fiscal_period >= date_format(add_months(current_date(), -12), 'yyyy-MM')"
+    "SELECT fiscal_period, entity_code, MEASURE(revenue) AS revenue FROM finance_pnl ",
+    "WHERE fiscal_period >= date_format(add_months(current_date(), -12), 'yyyy-MM') GROUP BY ALL"
    ]
   },
   {
    "name": "aging",
    "displayName": "AP ageing",
    "queryLines": [
-    "SELECT substr(aging_bucket, 3) AS aging_bucket, aging_bucket AS bucket_order, open_amount FROM gold_ap_aging"
+    "SELECT substr(aging_bucket, 3) AS aging_bucket, aging_bucket AS bucket_order, MEASURE(open_amount) AS open_amount ",
+    "FROM ap_payables WHERE status = 'OPEN' GROUP BY ALL"
    ]
   }
  ],

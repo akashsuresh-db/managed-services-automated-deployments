@@ -1,0 +1,54 @@
+# GOLD · Accounts payable metric view — one definition shared by every client.
+# Source is the client's conformed AP (silver_ap_invoices, released with the client filter).
+# A client overrides or adds a measure in config/clients.yml (metrics.ap_payables).
+version: 1.1
+comment: Accounts payable KPIs (invoicing, ageing, payment performance)
+source: silver_ap_invoices
+dimensions:
+  - name: fiscal_period
+    expr: "date_format(invoice_date, 'yyyy-MM')"
+    display_name: Invoice Period
+    synonyms: [month, period]
+  - name: vendor_name
+    expr: vendor_name
+    display_name: Vendor
+    synonyms: [supplier]
+  - name: status
+    expr: status
+    display_name: Status
+    comment: OPEN or PAID
+  - name: aging_bucket
+    expr: |
+      CASE WHEN status <> 'OPEN' THEN NULL
+           WHEN datediff(current_date(), due_date) <= 0 THEN '0 Current'
+           WHEN datediff(current_date(), due_date) <= 30 THEN '1 1-30'
+           WHEN datediff(current_date(), due_date) <= 60 THEN '2 31-60'
+           WHEN datediff(current_date(), due_date) <= 90 THEN '3 61-90'
+           ELSE '4 90+' END
+    display_name: Ageing Bucket
+    comment: Days past due for open invoices, as of today; the leading digit orders the buckets
+    synonyms: [ageing, aging, days overdue]
+  - name: currency
+    expr: currency
+    display_name: Currency
+measures:
+  - name: invoiced_amount
+    expr: SUM(amount)
+    display_name: Invoiced Amount
+  - name: open_amount
+    expr: "SUM(amount) FILTER (WHERE status = 'OPEN')"
+    display_name: Open AP
+    synonyms: [outstanding payables, open payables]
+  - name: overdue_amount
+    expr: "SUM(amount) FILTER (WHERE status = 'OPEN' AND due_date < current_date())"
+    display_name: Overdue AP
+  - name: invoice_count
+    expr: COUNT(1)
+    display_name: Invoices
+  - name: avg_days_to_pay
+    expr: "AVG(datediff(paid_date, invoice_date)) FILTER (WHERE paid_date IS NOT NULL)"
+    display_name: Average Days to Pay
+    synonyms: [DPO, days payable]
+  - name: on_time_payment_rate
+    expr: "AVG(CASE WHEN paid_date <= due_date THEN 1.0 ELSE 0.0 END) FILTER (WHERE paid_date IS NOT NULL)"
+    display_name: On-time Payment Rate

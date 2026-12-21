@@ -17,8 +17,8 @@
 # Only the SOLUTION is portable (code, pipelines, jobs, Genie, dashboards, grants).
 # DATA never moves with a deploy: each zone/env has its own metastore and storage.
 #
-# Values in <angle brackets> are placeholders for the customer environments. The
-# `mock` block maps every zone onto the two FEVM test workspaces (see README §Mocks).
+# Values in <angle brackets> are placeholders. A target whose values are still
+# placeholders is refused at `databricks bundle validate`.
 #
 # Keys per env:
 #   host                 workspace URL the target must be deployed to (deploy guard)
@@ -27,7 +27,13 @@
 #   region               cloud region of the workspace + metastore
 #   warehouse_id         SQL warehouse for Genie spaces and dashboards
 #   storage_root         per-client managed storage; {client} = catalog name
-#   ci_principal         service principal (application id) that deploys this env
+#   identities           service principals (application ids) of this env, one per duty:
+#     deploy_sp            CI/CD identity: runs `databricks bundle deploy`, owns client
+#                          catalogs, attaches the access policies (Policies A, B, S)
+#     ingest_sp            runs pipelines and ingestion; the only writer of client data
+#     release_sp           applies and rechecks release tags (holds ASSIGN on the tags)
+#     access_sp            maintains gov.sec.client_access and support access
+#     gov_sp               member of gov_admins; creates the gov.sec objects once
 # Keys per zone:
 #   metastore_topology   separate = dev and prod in different metastores (catalog =
 #                        client name in both); shared = one metastore for dev+prod
@@ -36,6 +42,10 @@
 #   group_template       client user group ({client} = catalog name)
 #   b2b                  true = also grant the client's Entra B2B guest group
 #   b2b_group_template   guest group synced from the client's external tenant
+#   groups_managed_by    idp = groups are synced from the identity provider (membership
+#                        changes are made there); databricks = account groups that
+#                        access_sp may change (support access jobs)
+#   governance           account-level groups used by the access policies
 # ─────────────────────────────────────────────────────────────────────────────
 zones:
   gcp_tfo:
@@ -46,6 +56,8 @@ zones:
     identity: google_workspace_groups # synced to the Databricks account (SCIM / GCP identity)
     group_template: fp-{client}-users
     b2b: false
+    groups_managed_by: idp
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
     envs:
       dev:
         host: https://<gcp-tfo-eu-dev>.gcp.databricks.com
@@ -54,7 +66,12 @@ zones:
         region: europe-west3                       # Frankfurt
         warehouse_id: <gcp-tfo-dev-warehouse-id>
         storage_root: gs://<tfo-eu-dev-bucket>/finance_pulse/{client}
-        ci_principal: <gcp-tfo-dev-ci-sp-application-id>
+        identities:
+          deploy_sp: <gcp-tfo-dev-deploy-sp-application-id>
+          ingest_sp: <gcp-tfo-dev-ingest-sp-application-id>
+          release_sp: <gcp-tfo-dev-release-sp-application-id>
+          access_sp: <gcp-tfo-dev-access-sp-application-id>
+          gov_sp: <gcp-tfo-dev-gov-sp-application-id>
       prod:
         host: https://<gcp-tfo-eu-prod>.gcp.databricks.com
         account_id: <gcp-tfo-account-id>
@@ -62,7 +79,12 @@ zones:
         region: europe-west1                       # Belgium; dev is europe-west3 (Frankfurt)
         warehouse_id: <gcp-tfo-prod-warehouse-id>
         storage_root: gs://<tfo-eu-prod-bucket>/finance_pulse/{client}
-        ci_principal: <gcp-tfo-prod-ci-sp-application-id>
+        identities:
+          deploy_sp: <gcp-tfo-prod-deploy-sp-application-id>
+          ingest_sp: <gcp-tfo-prod-ingest-sp-application-id>
+          release_sp: <gcp-tfo-prod-release-sp-application-id>
+          access_sp: <gcp-tfo-prod-access-sp-application-id>
+          gov_sp: <gcp-tfo-prod-gov-sp-application-id>
 
   azure_tfo:
     cloud: azure
@@ -74,6 +96,8 @@ zones:
     identity: entra_id                # TFO Entra tenant, SCIM / automatic identity management
     group_template: fp-{client}-users
     b2b: false
+    groups_managed_by: idp
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
     envs:
       dev:
         host: https://<adb-azure-tfo-dev>.azuredatabricks.net
@@ -82,7 +106,12 @@ zones:
         region: westeurope
         warehouse_id: <azure-tfo-dev-warehouse-id>
         storage_root: abfss://finance-pulse@<tfoeudevstorage>.dfs.core.windows.net/{client}
-        ci_principal: <azure-tfo-dev-ci-sp-application-id>
+        identities:
+          deploy_sp: <azure-tfo-dev-deploy-sp-application-id>
+          ingest_sp: <azure-tfo-dev-ingest-sp-application-id>
+          release_sp: <azure-tfo-dev-release-sp-application-id>
+          access_sp: <azure-tfo-dev-access-sp-application-id>
+          gov_sp: <azure-tfo-dev-gov-sp-application-id>
       prod:
         host: https://<adb-azure-tfo-prod>.azuredatabricks.net
         account_id: <azure-tfo-prod-account-id>   # second account (not the dev account)
@@ -90,7 +119,12 @@ zones:
         region: northeurope
         warehouse_id: <azure-tfo-prod-warehouse-id>
         storage_root: abfss://finance-pulse@<tfoeuprodstorage>.dfs.core.windows.net/{client}
-        ci_principal: <azure-tfo-prod-ci-sp-application-id>
+        identities:
+          deploy_sp: <azure-tfo-prod-deploy-sp-application-id>
+          ingest_sp: <azure-tfo-prod-ingest-sp-application-id>
+          release_sp: <azure-tfo-prod-release-sp-application-id>
+          access_sp: <azure-tfo-prod-access-sp-application-id>
+          gov_sp: <azure-tfo-prod-gov-sp-application-id>
 
   azure_cio:
     cloud: azure
@@ -102,6 +136,8 @@ zones:
     group_template: fp-{client}-users
     b2b: true                         # client users join as Entra B2B guests
     b2b_group_template: fp-{client}-b2b-guests
+    groups_managed_by: idp
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
     envs:
       dev:
         host: https://<adb-azure-cio-dev>.azuredatabricks.net
@@ -110,7 +146,12 @@ zones:
         region: westeurope
         warehouse_id: <azure-cio-dev-warehouse-id>
         storage_root: abfss://finance-pulse@<cioeudevstorage>.dfs.core.windows.net/{client}
-        ci_principal: <azure-cio-dev-ci-sp-application-id>
+        identities:
+          deploy_sp: <azure-cio-dev-deploy-sp-application-id>
+          ingest_sp: <azure-cio-dev-ingest-sp-application-id>
+          release_sp: <azure-cio-dev-release-sp-application-id>
+          access_sp: <azure-cio-dev-access-sp-application-id>
+          gov_sp: <azure-cio-dev-gov-sp-application-id>
       prod:
         host: https://<adb-azure-cio-prod>.azuredatabricks.net
         account_id: <azure-cio-account-id>
@@ -118,7 +159,12 @@ zones:
         region: westeurope
         warehouse_id: <azure-cio-prod-warehouse-id>
         storage_root: abfss://finance-pulse@<cioeuprodstorage>.dfs.core.windows.net/{client}
-        ci_principal: <azure-cio-prod-ci-sp-application-id>
+        identities:
+          deploy_sp: <azure-cio-prod-deploy-sp-application-id>
+          ingest_sp: <azure-cio-prod-ingest-sp-application-id>
+          release_sp: <azure-cio-prod-release-sp-application-id>
+          access_sp: <azure-cio-prod-access-sp-application-id>
+          gov_sp: <azure-cio-prod-gov-sp-application-id>
 
   aws_tfo:
     cloud: aws
@@ -128,6 +174,8 @@ zones:
     identity: entra_id                # account-level groups provisioned by SCIM from Entra ID
     group_template: fp-{client}-users
     b2b: false
+    groups_managed_by: idp
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
     envs:
       dev:
         host: https://<aws-tfo-dev>.cloud.databricks.com
@@ -136,7 +184,12 @@ zones:
         region: <eu-west-1>
         warehouse_id: <aws-tfo-dev-warehouse-id>
         storage_root: s3://<tfo-aws-dev-bucket>/finance_pulse/{client}
-        ci_principal: <aws-tfo-dev-ci-sp-application-id>
+        identities:
+          deploy_sp: <aws-tfo-dev-deploy-sp-application-id>
+          ingest_sp: <aws-tfo-dev-ingest-sp-application-id>
+          release_sp: <aws-tfo-dev-release-sp-application-id>
+          access_sp: <aws-tfo-dev-access-sp-application-id>
+          gov_sp: <aws-tfo-dev-gov-sp-application-id>
       prod:
         host: https://<aws-tfo-prod>.cloud.databricks.com
         account_id: <aws-tfo-account-id>
@@ -144,7 +197,12 @@ zones:
         region: <eu-central-1>
         warehouse_id: <aws-tfo-prod-warehouse-id>
         storage_root: s3://<tfo-aws-prod-bucket>/finance_pulse/{client}
-        ci_principal: <aws-tfo-prod-ci-sp-application-id>
+        identities:
+          deploy_sp: <aws-tfo-prod-deploy-sp-application-id>
+          ingest_sp: <aws-tfo-prod-ingest-sp-application-id>
+          release_sp: <aws-tfo-prod-release-sp-application-id>
+          access_sp: <aws-tfo-prod-access-sp-application-id>
+          gov_sp: <aws-tfo-prod-gov-sp-application-id>
 
   # CLIENT-OWNED ENVIRONMENT (example). Some clients require Finance Pulse to run in their
   # own Databricks account. Copy this block once per such client (rename the key and
@@ -160,6 +218,8 @@ zones:
     identity: client_idp              # groups come from the client's identity provider
     group_template: fp-{client}-users
     b2b: false
+    groups_managed_by: idp
+    governance: {gov_admins: fp-gov-admins, support_active: fp-support-active, support_all: fp-support-all}
     envs:
       dev:
         host: https://<client-dev-workspace>.azuredatabricks.net
@@ -168,7 +228,12 @@ zones:
         region: <client-region>
         warehouse_id: <client-dev-warehouse-id>
         storage_root: abfss://finance-pulse@<clientdevstorage>.dfs.core.windows.net/{client}
-        ci_principal: <client-granted-dev-ci-sp-application-id>
+        identities:
+          deploy_sp: <client-granted-dev-deploy-sp-application-id>
+          ingest_sp: <client-granted-dev-ingest-sp-application-id>
+          release_sp: <client-granted-dev-release-sp-application-id>
+          access_sp: <client-granted-dev-access-sp-application-id>
+          gov_sp: <client-granted-dev-gov-sp-application-id>
       prod:
         host: https://<client-prod-workspace>.azuredatabricks.net
         account_id: <client-account-id>
@@ -176,35 +241,18 @@ zones:
         region: <client-region>
         warehouse_id: <client-prod-warehouse-id>
         storage_root: abfss://finance-pulse@<clientprodstorage>.dfs.core.windows.net/{client}
-        ci_principal: <client-granted-prod-ci-sp-application-id>
+        identities:
+          deploy_sp: <client-granted-prod-deploy-sp-application-id>
+          ingest_sp: <client-granted-prod-ingest-sp-application-id>
+          release_sp: <client-granted-prod-release-sp-application-id>
+          access_sp: <client-granted-prod-access-sp-application-id>
+          gov_sp: <client-granted-prod-gov-sp-application-id>
 
 # Names of shared platform objects (identical in every zone/env).
 platform:
   catalog: finance_pulse_platform     # control table, run log, isolation results, benchmarks
   schema: control
   client_schema: finance              # schema inside each client catalog
-
-# ─────────────────────────────────────────────────────────────────────────────
-# MOCK: test every zone on two FEVM workspaces (deploy with --var mock=true).
-# FEVM cannot CREATE CATALOG, so each client catalog becomes a SCHEMA inside the
-# workspace catalog. The Azure zones share the FEVM metastores with gcp_tfo, so their
-# schemas carry a namespace prefix; in the real zones names are bare client names.
-# ─────────────────────────────────────────────────────────────────────────────
-mock:
-  envs:
-    dev:
-      host: https://fevm-akash-fevm-ts.cloud.databricks.com
-      profile: fevm-ts
-      catalog: akash_fevm_ts_catalog
-      warehouse_id: 87c76aa3893e6472
-    prod:
-      host: https://fevm-genie-benchmarking.cloud.databricks.com
-      profile: genie-bench
-      catalog: genie_benchmarking_catalog
-      warehouse_id: b616dca5a1b37e60
-  namespace:
-    gcp_tfo: ""
-    azure_tfo: aztfo__
-    azure_cio: azcio__
-    aws_tfo: awstfo__
-    client_example: clex__
+  support_schema: support             # per-client schema for time-boxed support work
+  governance_catalog: gov             # gov.sec: client_access table + filter functions
+  governance_schema: sec              # (one per metastore, changed only by gov_admins)

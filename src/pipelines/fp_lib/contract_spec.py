@@ -14,3 +14,9 @@ CONTRACT_SPEC: dict[str, list[tuple[str, str, bool]]] = {
 }
 KEYS = {"gl_entries": "entry_id", "ap_invoices": "invoice_id"}
 DEFAULTED = {"currency"}  # filled from clients.yml when a mapping omits it
+# System columns stamped on every silver row. `client` is the ONE client column of every
+# client table: the release job tags it client_scope = client_id (config/release.yml).
+CLIENT_COLUMN = "client"
+SYSTEM_COLUMNS_SPEC: list[tuple[str, str, bool]] = [
+    (CLIENT_COLUMN, "string", False), ("source_type", "string", True), ("_ingested_at", "timestamp", True),
+]

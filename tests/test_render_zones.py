@@ -1,11 +1,13 @@
 """Render the bundle offline for every real zone/env (placeholders filled with dummies) and
 check the portability contract: same artefacts everywhere, only environment values differ."""
 import copy
+import json
 import re
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from databricks.bundles.core import Bundle
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,20 +16,25 @@ import resources.generator as gen  # noqa: E402
 
 REAL = gen.load_environments()
 TARGETS = [(z, e) for z in REAL["zones"] for e in ("dev", "prod")]
+PLATFORM_JOBS = ["fp_access_sync", "fp_governance_audit", "fp_governance_setup", "fp_orchestrator",
+                 "fp_support_access", "fp_support_safety_net"]
 
 
 def filled(envs):
     """Replace <placeholders> with dummy values so real zones can be rendered offline."""
+    def fill(v):
+        if isinstance(v, dict):
+            return {k: fill(x) for k, x in v.items()}
+        if isinstance(v, str):
+            return re.sub(r"<([^>]+)>", lambda m: re.sub(r"[^a-z0-9-]", "-", m.group(1)), v)
+        return v
     e = copy.deepcopy(envs)
     for z in e["zones"].values():
-        for v in z["envs"].values():
-            for k, val in v.items():
-                if isinstance(val, str):
-                    v[k] = re.sub(r"<([^>]+)>", lambda m: re.sub(r"[^a-z0-9-]", "-", m.group(1)), val)
+        z["envs"] = fill(z["envs"])
     return e
 
 
-def render(monkeypatch, zone, env, mock=False, clients_override=None, topology=None, existing=None,
+def render(monkeypatch, zone, env, clients_override=None, topology=None, existing=None,
            approvals=None):
     envs = filled(REAL)
     if topology:
@@ -39,9 +46,7 @@ def render(monkeypatch, zone, env, mock=False, clients_override=None, topology=N
     if clients_override is not None:
         monkeypatch.setattr(gen, "load_clients", lambda: clients_override)
     b = Bundle(target=f"{zone}_{env}", variables={
-        "zone": zone, "env": env, "mock": str(mock).lower(), "genie_mode": "always",
-        "simulate_sources": "true" if env == "dev" else "false",
-        "apply_client_grants": "false" if (env == "dev" or mock) else "true",
+        "zone": zone, "env": env, "genie_mode": "always",
         "protect_data": "true" if env == "prod" else "false", "job_shard_size": "100",
         "alert_emails": "", "pause_schedule": "PAUSED"})
     return gen.load_resources(b), envs
@@ -66,10 +71,10 @@ def test_real_zone_catalog_per_client(monkeypatch, zone, env):
         assert c.storage_root.startswith(prefix), (k, c.storage_root)
     for k, s in rs.schemas.items():
         if k != gen.PLATFORM_KEY:
-            assert s.name == "finance"
+            assert s.name == ("support" if k.endswith("_support") else "finance")
     # Same artefact set in every zone: pipelines + dashboards per client, two platform jobs.
     assert sorted(rs.pipelines) == sorted(f"cl_{k}_medallion" for k in keys)
-    assert sorted(rs.jobs) == ["fp_build_shard_01", "fp_orchestrator"]
+    assert sorted(rs.jobs) == sorted(["fp_build_shard_01", "fp_release_shard_01", *PLATFORM_JOBS])
 
 
 def test_b2b_guest_group_only_in_cio(monkeypatch):
@@ -108,14 +113,6 @@ def test_client_level_portability(monkeypatch):
     assert [k for k in az.catalogs if k != gen.PLATFORM_KEY] == ["cl_tailspin_health"]
 
 
-def test_mock_uses_schemas_with_namespace(monkeypatch):
-    rs, envs = render(monkeypatch, "azure_cio", "dev", mock=True,
-                      clients_override=[{**c, "zones": ["azure_cio"]} for c in gen.load_clients()])
-    assert not rs.catalogs
-    assert rs.schemas["cl_northwind_retail"].name == "azcio__northwind_retail"
-    assert rs.schemas["cl_northwind_retail"].catalog_name == envs["mock"]["envs"]["dev"]["catalog"]
-
-
 def test_paused_client_keeps_data_drops_compute(monkeypatch):
     clients = [{**c, "zones": ["gcp_tfo"], "enabled": c["key"] != "northwind_retail"}
                for c in gen.load_clients()]
@@ -146,9 +143,9 @@ def test_dev_does_not_retain(monkeypatch):
 
 def test_zone_without_clients_has_no_build_shard(monkeypatch):
     rs, _ = render(monkeypatch, "gcp_tfo", "dev", clients_override=[])
-    assert sorted(rs.jobs) == ["fp_orchestrator"]
+    assert sorted(rs.jobs) == sorted(PLATFORM_JOBS)
     iso = next(t for t in rs.jobs["fp_orchestrator"].tasks if t.task_key == "isolation_checks")
-    assert [d.task_key for d in iso.depends_on] == ["platform_setup"]
+    assert [d.task_key for d in iso.depends_on] == ["access_sync"]
 
 
 @pytest.mark.parametrize("zone", ["aws_tfo", "client_example"])
@@ -156,8 +153,7 @@ def test_unconfigured_zone_is_refused(monkeypatch, zone):
     """Zones whose values are still <placeholders> cannot be deployed for real."""
     monkeypatch.setattr(gen, "guard_host", lambda lz: None)
     b = Bundle(target=f"{zone}_dev", variables={
-        "zone": zone, "env": "dev", "mock": "false", "genie_mode": "always", "simulate_sources": "true",
-        "apply_client_grants": "false", "protect_data": "false", "job_shard_size": "100",
+        "zone": zone, "env": "dev", "genie_mode": "always", "protect_data": "false", "job_shard_size": "100",
         "alert_emails": "", "pause_schedule": "PAUSED"})
     with pytest.raises(AssertionError, match="not configured yet"):
         gen.landing(b)
@@ -180,3 +176,113 @@ def test_client_owned_zone_holds_only_its_client(monkeypatch):
     assert [c.name for k, c in own.catalogs.items() if k != gen.PLATFORM_KEY] == ["contoso_manufacturing"]
     assert "cl_contoso_manufacturing" not in tfo.catalogs
     assert "fp-contoso_manufacturing-users" in {g.principal for g in own.catalogs["cl_contoso_manufacturing"].grants}
+
+
+# ───────────────────────── access model (Secure by Design) ─────────────────────────
+
+
+def privs(g):
+    return sorted(getattr(p, "value", p) for p in g.privileges)
+
+
+def all_in(zone):
+    return [{**c, "zones": [zone]} for c in gen.load_clients()]
+
+
+def _ids(envs, zone, env):
+    return envs["zones"][zone]["envs"][env]["identities"]
+
+
+def test_every_job_and_pipeline_runs_as_its_duty_principal(monkeypatch):
+    rs, envs = render(monkeypatch, "azure_tfo", "prod")
+    ids = _ids(envs, "azure_tfo", "prod")
+    expect = {"fp_orchestrator": "deploy_sp", "fp_build_shard_01": "ingest_sp",
+              "fp_release_shard_01": "release_sp", "fp_access_sync": "access_sp",
+              "fp_governance_audit": "release_sp", "fp_support_access": "access_sp",
+              "fp_support_safety_net": "access_sp", "fp_governance_setup": "gov_sp"}
+    for job, duty in expect.items():
+        assert rs.jobs[job].run_as.service_principal_name == ids[duty], job
+    for key, p in rs.pipelines.items():
+        assert p.run_as.service_principal_name == ids["ingest_sp"], key
+
+
+def test_people_read_only_and_only_their_own_client(monkeypatch):
+    rs, envs = render(monkeypatch, "azure_cio", "prod", clients_override=[
+        {**c, "zones": ["azure_cio"]} for c in gen.load_clients()])
+    sps = set(_ids(envs, "azure_cio", "prod").values())
+    for k, cat in rs.catalogs.items():
+        if k == gen.PLATFORM_KEY:
+            assert {g.principal for g in cat.grants} <= sps, "platform catalog: service principals only"
+            continue
+        client = cat.name
+        people = {g.principal: privs(g) for g in cat.grants if g.principal not in sps}
+        assert set(people) == {f"fp-{client}-users", f"fp-{client}-b2b-guests"}, k
+        assert all(p == ["USE_CATALOG"] for p in people.values()), "people get no write privilege"
+    for k, sch in rs.schemas.items():
+        if k == gen.PLATFORM_KEY or k.endswith("_support"):
+            continue
+        for g in sch.grants:
+            assert set(privs(g)) <= {"USE_SCHEMA", "SELECT"}, (k, g)
+
+
+def test_landing_volume_service_principals_only(monkeypatch):
+    rs, envs = render(monkeypatch, "gcp_tfo", "prod", clients_override=all_in("gcp_tfo"))
+    ingest = _ids(envs, "gcp_tfo", "prod")["ingest_sp"]
+    for k, v in rs.volumes.items():
+        assert [g.principal for g in v.grants] == [ingest], k
+
+
+def test_support_schema_per_client_for_support_active_only(monkeypatch):
+    rs, envs = render(monkeypatch, "gcp_tfo", "prod", clients_override=all_in("gcp_tfo"))
+    active = envs["zones"]["gcp_tfo"]["governance"]["support_active"]
+    support = {k: s for k, s in rs.schemas.items() if k.endswith("_support")}
+    assert sorted(support) == sorted(f"cl_{k}_support" for k in client_keys("prod"))
+    for s in support.values():
+        people = [g for g in s.grants if not g.principal.startswith("gcp-tfo-prod-")]
+        assert [g.principal for g in people] == [active]
+        assert "CREATE_TABLE" in privs(people[0])
+
+
+def test_dashboards_query_as_viewer(monkeypatch):
+    rs, _ = render(monkeypatch, "gcp_tfo", "prod", clients_override=all_in("gcp_tfo"))
+    assert rs.dashboards and all(d.embed_credentials is False for d in rs.dashboards.values())
+
+
+def test_policies_exempt_pipeline_identity(monkeypatch):
+    rs, envs = render(monkeypatch, "gcp_tfo", "prod", clients_override=all_in("gcp_tfo"))
+    task = next(t for t in rs.jobs["fp_orchestrator"].tasks if t.task_key == "secure_catalogs")
+    exempt = task.notebook_task.base_parameters["exempt"].split(",")
+    ids = _ids(envs, "gcp_tfo", "prod")
+    assert ids["ingest_sp"] in exempt and ids["deploy_sp"] in exempt
+    assert ids["gov_sp"] not in exempt  # gov_sp acts through gov_admins
+    assert envs["zones"]["gcp_tfo"]["governance"]["gov_admins"] in exempt
+
+
+def test_access_sync_matches_placement(monkeypatch):
+    clients = [{**c, "zones": ["azure_cio"]} if c["key"] == "tailspin_health" else {**c, "zones": ["azure_tfo"]}
+               for c in gen.load_clients()]
+    rs, _ = render(monkeypatch, "azure_cio", "prod", clients_override=clients)
+    params = rs.jobs["fp_access_sync"].tasks[0].notebook_task.base_parameters
+    assert json.loads(params["access"]) == {
+        "tailspin_health": ["fp-tailspin_health-users", "fp-tailspin_health-b2b-guests"]}
+
+
+def test_retained_client_loses_access(monkeypatch):
+    clients = [c for c in gen.load_clients() if c["key"] != "fabrikam_logistics"]
+    seen = {"fabrikam_logistics": {"fp_client": "fabrikam_logistics", "fp_source_type": "sftp_csv"}}
+    rs, envs = render(monkeypatch, "gcp_tfo", "prod", clients_override=clients, existing=seen)
+    sps = set(_ids(envs, "gcp_tfo", "prod").values())
+    assert {g.principal for g in rs.catalogs["cl_fabrikam_logistics"].grants} <= sps
+    access = json.loads(rs.jobs["fp_access_sync"].tasks[0].notebook_task.base_parameters["access"])
+    assert "fabrikam_logistics" not in access
+
+
+def test_release_task_carries_client_metric_views(monkeypatch):
+    rs, _ = render(monkeypatch, "gcp_tfo", "prod", clients_override=all_in("gcp_tfo"))
+    task = next(t for t in rs.jobs["fp_release_shard_01"].tasks if t.task_key == "release_fabrikam_logistics")
+    views = json.loads(task.notebook_task.base_parameters["metric_views"])
+    assert sorted(views) == ["ap_payables", "finance_pnl"]
+    pnl = yaml.safe_load(views["finance_pnl"])
+    assert pnl["source"] == "fabrikam_logistics.finance.silver_gl_entries"
+    opex = next(m for m in pnl["measures"] if m["name"] == "opex")
+    assert "'OTHER'" in opex["expr"], "client override replaces the shared measure"

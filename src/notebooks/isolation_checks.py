@@ -1,11 +1,12 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Isolation + shape checks (every client, every run)
-# MAGIC 1. **Artefacts** · each active client has its schema, silver and gold tables.
-# MAGIC 2. **Same shape** · every client's gold tables have identical columns and types.
-# MAGIC 3. **Containment** · a client's tables hold only that client's rows.
+# MAGIC 1. **Artefacts** · each active client has its silver tables and gold metric views.
+# MAGIC 2. **Same shape** · every client's silver tables have identical columns and types.
+# MAGIC 3. **Containment** · a client's tables hold only that client's rows (`client` column).
 # MAGIC 4. **Grants** · a client group holds privileges on no other client's schema.
 # MAGIC 5. **Genie scope** · each Genie space references only its own client's schema.
+# MAGIC Runs as deploy_sp (exempt from the access policies), so it sees every row.
 # MAGIC Results go to `isolation_check_results`; pipeline states to `pipeline_run_log`.
 # MAGIC The task fails on any failed check, which blocks the cross-client benchmark.
 
@@ -15,15 +16,16 @@ from databricks.sdk import WorkspaceClient
 
 dbutils.widgets.text("common_catalog", "")
 dbutils.widgets.text("common_schema", "fp_common")
-dbutils.widgets.text("grants_enforced", "false")
-enforced = dbutils.widgets.get("grants_enforced") == "true"
+dbutils.widgets.text("client_column", "client")
+col = dbutils.widgets.get("client_column")
 cat, sch = dbutils.widgets.get("common_catalog"), dbutils.widgets.get("common_schema")
 fq = lambda t: f"`{cat}`.`{sch}`.`{t}`"
 w = WorkspaceClient()
 run_id, now = str(uuid.uuid4()), dt.datetime.utcnow()
 clients = [r.asDict() for r in spark.table(fq("client_registry")).where("status = 'ACTIVE'").collect()]
-REQUIRED = ["silver_gl_entries", "silver_ap_invoices", "gold_pnl_monthly", "gold_ap_aging", "gold_kpi_monthly"]
-GOLD = ["gold_pnl_monthly", "gold_ap_aging", "gold_kpi_monthly"]
+SILVER = ["silver_gl_entries", "silver_ap_invoices"]
+REQUIRED = SILVER + ["finance_pnl", "ap_payables"]
+GOLD = SILVER  # metric views are one shared definition; their sources must match in shape
 results, runlog = [], []
 add = lambda c, n, ok, d="": results.append((run_id, now, c, n, bool(ok), str(d)[:1000]))
 
@@ -53,9 +55,9 @@ for c in clients:
         ref_cid, ref = reference[t]
         add(cid, f"shape:{t}", s == ref, "" if s == ref else f"differs from {ref_cid}: {set(s) ^ set(ref)}")
     # 3 · containment
-    for t in REQUIRED:
+    for t in SILVER:
         n = spark.sql(f"SELECT count(*) n FROM `{c['catalog_name']}`.`{c['schema_name']}`.`{t}` "
-                      f"WHERE client_id <> '{cid}' OR client_id IS NULL").first().n
+                      f"WHERE `{col}` <> '{cid}' OR `{col}` IS NULL").first().n
         add(cid, f"containment:{t}", n == 0, f"foreign_rows={n}")
 
 # COMMAND ----------
@@ -63,9 +65,8 @@ for c in clients:
 schemas = {(c["catalog_name"], c["schema_name"]): c["client_id"] for c in clients}
 for c in clients:
     groups = [g for g in (c.get("group_name"), c.get("b2b_group")) if g]  # B2B guests (CIO zone)
-    if not enforced or not groups:
-        # dev / FEVM mock: client groups are not provisioned and apply_client_grants=false
-        add(c["client_id"], "grants", not enforced, "grants not enforced in this target"); continue
+    if not groups:
+        add(c["client_id"], "grants", False, "no client group registered"); continue
     for g in groups:
         leaks, own = [], []
         try:
@@ -83,7 +84,8 @@ for c in clients:
     if c.get("genie_space_id"):
         sp = w.api_client.do("GET", f"/api/2.0/genie/spaces/{c['genie_space_id']}",
                              query={"include_serialized_space": "true"})
-        ids = [t["identifier"] for t in json.loads(sp["serialized_space"])["data_sources"]["tables"]]
+        ds = json.loads(sp["serialized_space"])["data_sources"]
+        ids = [t["identifier"] for k in ("tables", "metric_views") for t in ds.get(k, [])]
         own = f"{c['catalog_name']}.{c['schema_name']}."
         foreign = [i for i in ids if not i.startswith(own)]
         add(cid, "genie_scope", not foreign, f"foreign_tables={foreign}")

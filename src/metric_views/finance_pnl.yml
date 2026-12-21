@@ -1,0 +1,66 @@
+# GOLD · Profit and loss metric view — one definition shared by every client.
+# Source is the client's conformed GL (silver_gl_entries, released with the client filter).
+# Ratios are composed from base measures (divide last), so they stay correct at any grain.
+# A client overrides or adds a measure in config/clients.yml (metrics.finance_pnl).
+version: 1.1
+comment: Profit and loss KPIs from the conformed general ledger
+source: silver_gl_entries
+dimensions:
+  - name: fiscal_period
+    expr: "date_format(posting_date, 'yyyy-MM')"
+    display_name: Fiscal Period
+    comment: Calendar month of the posting date (yyyy-MM)
+    synonyms: [month, period]
+  - name: posting_month
+    expr: "DATE_TRUNC('MONTH', posting_date)"
+    display_name: Posting Month
+  - name: entity_code
+    expr: entity_code
+    display_name: Legal Entity
+    synonyms: [entity, company code, legal entity]
+  - name: account_category
+    expr: account_category
+    display_name: Account Category
+    comment: REVENUE, COGS, OPEX or OTHER
+  - name: cost_center
+    expr: cost_center
+    display_name: Cost Center
+  - name: currency
+    expr: currency
+    display_name: Currency
+measures:
+  - name: revenue
+    expr: "SUM(amount) FILTER (WHERE account_category = 'REVENUE')"
+    display_name: Revenue
+    synonyms: [sales, turnover, top line]
+  - name: cogs
+    expr: "SUM(amount) FILTER (WHERE account_category = 'COGS')"
+    display_name: Cost of Goods Sold
+    synonyms: [cost of sales, COGS]
+  - name: opex
+    expr: "SUM(amount) FILTER (WHERE account_category = 'OPEX')"
+    display_name: Operating Expense
+    synonyms: [operating costs, opex]
+  - name: other_expense
+    expr: "SUM(amount) FILTER (WHERE account_category = 'OTHER')"
+    display_name: Other Expense
+  - name: gross_margin
+    expr: "MEASURE(revenue) - MEASURE(cogs)"
+    display_name: Gross Margin
+    synonyms: [gross profit]
+  - name: net_income
+    expr: "MEASURE(gross_margin) - MEASURE(opex) - MEASURE(other_expense)"
+    display_name: Net Income
+    synonyms: [net profit, bottom line]
+  - name: gross_margin_pct
+    expr: "MEASURE(gross_margin) / NULLIF(MEASURE(revenue), 0)"
+    display_name: Gross Margin %
+  - name: net_margin_pct
+    expr: "MEASURE(net_income) / NULLIF(MEASURE(revenue), 0)"
+    display_name: Net Margin %
+  - name: opex_ratio
+    expr: "MEASURE(opex) / NULLIF(MEASURE(revenue), 0)"
+    display_name: Opex Ratio
+  - name: gl_line_count
+    expr: COUNT(1)
+    display_name: GL Lines

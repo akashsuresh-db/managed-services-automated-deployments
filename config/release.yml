@@ -1,0 +1,40 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# DATA RELEASE MANIFEST — Secure by Design, client data protection in Unity Catalog.
+#
+# Every client catalog is CLOSED BY DEFAULT: Policy A (block_unreleased) returns no rows
+# to people for any table without a `release_status` tag. A table becomes readable only
+# when the release job (run as release_sp) applies the tags declared here:
+#
+#   client_rls   client table; exactly one column tagged client_scope = client_id.
+#                Policy B (client_rls) filters it to the reader's client group(s).
+#   open         no client column (metric views over released tables, aggregates).
+#   support      set by IaC on the `support` schema; Policy S (support_only).
+#   closed       never released: pipeline-internal (only exempt service principals read).
+#
+# CI (tests/test_release_manifest.py) blocks a merge when a client table does not have
+# exactly one declared client column, when a table carries several client-like columns
+# without declaring which one filters, when a non-client table is not declared `open`
+# or `closed` explicitly, or when a tag value is not an allowed value.
+#
+# Adding a table to the pipeline = adding it here in the same pull request. A table the
+# pipeline creates but this file does not declare stays closed and is reported.
+# ─────────────────────────────────────────────────────────────────────────────
+governed_tags:                     # created once per account (README, Prerequisites)
+  client_scope: [client_id]        # column tag: the column that identifies the client
+  release_status: [client_rls, open, support]
+
+client_column: client              # name of the client column in every client table
+
+tables:
+  # pipeline-internal: raw source shape, read only by the pipeline (ingest_sp)
+  bronze_gl_entries:  {release: closed}
+  bronze_ap_invoices: {release: closed}
+  lfc_gl_entries:     {release: closed}     # Lakeflow Connect landing (SQL Server clients)
+  lfc_ap_invoices:    {release: closed}
+  # conformed facts: row-level client data, released with the client filter
+  silver_gl_entries:  {release: client_rls, client_column: client}
+  silver_ap_invoices: {release: client_rls, client_column: client}
+
+metric_views:                      # gold semantic layer (src/metric_views/*.yml)
+  finance_pnl: {release: open, source: silver_gl_entries}
+  ap_payables: {release: open, source: silver_ap_invoices}

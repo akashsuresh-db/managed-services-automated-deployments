@@ -19,7 +19,7 @@ def autoload(spark, c: ClientContext, entity: str, fmt: str | None = None,
 
 
 def bronze_props(c: ClientContext, entity: str) -> dict:
-    return {"fp.client_id": c.client_id, "fp.layer": "bronze", "fp.entity": entity,
+    return {"fp.client": c.client_id, "fp.layer": "bronze", "fp.entity": entity,
             "fp.source_type": c.source_type, "quality": "bronze",
             # source systems (SQL Server datetime2, pandas extracts) often deliver
             # timezone-naive timestamps -> TIMESTAMP_NTZ needs the Delta feature enabled

@@ -33,7 +33,7 @@ def ctx(spark) -> ClientContext:
         client_id=g("client_id"),
         client_name=g("client_name"),
         source_type=g("source_type"),
-        ingestion=g("ingestion", "simulate"),
+        ingestion=g("ingestion", "external"),
         landing_path=g("landing_path"),
         landing_format=g("landing_format"),
         reader_options=json.loads(g("reader_options", "{}")),

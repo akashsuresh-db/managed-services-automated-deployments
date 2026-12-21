@@ -3,7 +3,7 @@ SILVER · generic, mapping-driven conform (used by every client).
 For each licensed entity not overridden by a custom module, projects bronze onto the
 canonical contract using the client's mapping (config/mappings/<client>.yml).
 Entities the client does not license get an EMPTY table with the contract schema,
-so the gold layer, Genie spaces and dashboards have the same shape for all clients.
+so the gold metric views, Genie spaces and dashboards have the same shape for all clients.
 """
 from pyspark import pipelines as dp
 
@@ -14,7 +14,7 @@ c = ctx(spark)  # noqa: F821
 
 
 def silver_props(entity: str) -> dict:
-    return {"fp.client_id": c.client_id, "fp.layer": "silver", "fp.entity": entity, "quality": "silver"}
+    return {"fp.client": c.client_id, "fp.layer": "silver", "fp.entity": entity, "quality": "silver"}
 
 
 def define_mapped(entity: str):

@@ -32,7 +32,7 @@ def eu_decimal(col: str):
 
 
 @dp.materialized_view(name=f"silver_{ENTITY}", comment=f"Conformed GL (custom) · {c.client_name}",
-                      table_properties={"fp.client_id": c.client_id, "fp.layer": "silver",
+                      table_properties={"fp.client": c.client_id, "fp.layer": "silver",
                                         "fp.entity": ENTITY, "fp.conform": "custom", "quality": "silver"},
                       schema=silver_schema(ENTITY))
 @dp.expect_all_or_drop(EXPECTATIONS[ENTITY])

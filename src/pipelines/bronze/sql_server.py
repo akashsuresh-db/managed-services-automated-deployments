@@ -2,8 +2,8 @@
 BRONZE · SQL Server ERP.
 Production : Lakeflow Connect gateway + ingestion pipeline maintain lfc_<entity> streaming
              tables (CDC applied) in the client schema; bronze streams from them.
-Simulation : CDC-style Parquet extracts land in <landing>/sql_server/<entity>/ with
-             __op (I/U/D) and __lsn columns, as a CDC export would deliver them.
+File drop  : CDC-style Parquet extracts land in <landing>/sql_server/<entity>/ with
+             __op (I/U/D) and __lsn columns, as a CDC export delivers them.
 """
 from pyspark import pipelines as dp
 

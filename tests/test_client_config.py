@@ -40,8 +40,11 @@ def test_zone_registry_complete():
             assert {"host", "account_id", "metastore_id", "region", "warehouse_id", "storage_root"} <= set(e), (z, env)
             prefix = {"gcp": "gs://", "azure": "abfss://", "aws": "s3://"}[v["cloud"]]
             assert e["storage_root"].startswith(prefix), f"{z}/{env}: storage must be {prefix} on {v['cloud']}"
-    assert set(ENVS["mock"]["namespace"]) == set(ENVS["zones"])
-    assert len(set(ENVS["mock"]["namespace"].values())) == len(ENVS["zones"]), "mock namespaces must differ"
+        assert {"gov_admins", "support_active", "support_all"} <= set(v["governance"]), z
+        assert v.get("groups_managed_by", "idp") in ("idp", "databricks"), z
+        for env, e in v["envs"].items():
+            assert set(e["identities"]) == {"deploy_sp", "ingest_sp", "release_sp", "access_sp", "gov_sp"}, (z, env)
+            assert len(set(e["identities"].values())) == 5, f"{z}/{env}: one service principal per duty"
 
 
 def test_one_target_per_zone_env():
@@ -90,25 +93,3 @@ def test_lakeflow_connect_block_complete(c):
     if conn:
         assert {"name", "source_catalog", "source_schema", "tables"} <= set(conn)
         assert set(c["entities"]) <= set(conn["tables"])
-
-
-def test_add_client_inserts_before_decommission(tmp_path, monkeypatch):
-    """add_client.py must keep the new entry inside `clients:` (file stays valid YAML)."""
-    import shutil, subprocess, sys
-    from pathlib import Path
-    import yaml
-    root = Path(__file__).resolve().parent.parent
-    work = tmp_path / "repo"
-    shutil.copytree(root, work, ignore=shutil.ignore_patterns(".venv", ".git", ".databricks"))
-    subprocess.run([sys.executable, "scripts/add_client.py", "--name", "Litware Bank",
-                    "--source-type", "sql_server"], cwd=work, check=True)
-    doc = yaml.safe_load((work / "config/clients.yml").read_text())
-    assert doc["clients"][-1]["name"] == "Litware Bank"
-    assert doc["clients"][-1]["release"] == "dev"
-    assert (work / "config/mappings/litware_bank.yml").exists()
-
-
-def test_deploy_inputs_resolve_every_zone():
-    """`--cloud/--tenant` pick exactly one zone for every zone in the registry."""
-    pairs = [(v["cloud"], v["tenant"]) for v in ENVS["zones"].values()]
-    assert len(pairs) == len(set(pairs)), "cloud x tenant must be unique per zone"

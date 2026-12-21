@@ -1,12 +1,16 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # MASTER CONTROL FILE — the only file edited to onboard, change, move or pause a client.
+# Edited by a person on a feature branch and merged by pull request; CI then runs the
+# bundle commands. Access follows from it: each client's group(s) are granted its catalog,
+# Genie space and dashboard, and are written to gov.sec.client_access by the access job.
 #
 # Catalog name = client name (slug of `name`, or an explicit `catalog:`). Never change it
 # after first deploy: it is the identity of the client's data in every zone and env.
 #
 #   Add a client    -> append an entry. `release: dev` keeps it in dev until UAT passes;
 #                      remove the line (or set prod) to promote it with the next release.
-#   Customise one   -> edit its mapping file, `conform`, `genie_instructions`, `entities`.
+#   Customise one   -> edit its mapping file, `conform`, `metrics`, `genie_instructions`,
+#                      `entities`.
 #   Move one cloud  -> set `zones: [azure_cio]` (client-level portability). During a
 #                      migration list both zones, cut over, then drop the old zone.
 #   Move project    -> change `project.zones` (every client without its own `zones`).
@@ -21,7 +25,10 @@
 #   source_type   key in config/source_types.yml
 #   mapping       file in config/mappings/ : source columns -> canonical silver contract
 #   conform       optional {entity: custom/<module>.py} silver override
-#   ingestion     simulate | lakeflow_connect | api_pull (default from source_types.yml)
+#   ingestion     lakeflow_connect | api_pull | external (default from source_types.yml)
+#   metrics       optional per-client KPI logic: {metric_view: {measures|dimensions: [...]}}.
+#                 An entry with an existing name replaces the shared definition in
+#                 src/metric_views/<metric_view>.yml; a new name adds a KPI for this client.
 # ─────────────────────────────────────────────────────────────────────────────
 project:
   name: finance_pulse
@@ -69,6 +76,15 @@ clients:
     mapping: fabrikam_logistics.yml
     conform:                       # custom silver for GL: debit/credit columns,
       gl_entries: custom/fabrikam_logistics_gl_entries.py   # comma decimals, legacy ledger codes
+    metrics:                       # client-specific KPI logic; every other KPI stays shared
+      finance_pnl:
+        measures:
+          - name: opex             # Fabrikam reports other expense inside operating expense
+            expr: "SUM(amount) FILTER (WHERE account_category IN ('OPEX', 'OTHER'))"
+            comment: Operating expense including other expense (Fabrikam reporting convention)
+          - name: other_expense
+            expr: "SUM(0)"
+            comment: Reported inside opex for Fabrikam
     currency: GBP
     benchmark_opt_in: true
 
