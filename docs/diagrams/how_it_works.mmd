@@ -1,0 +1,17 @@
+%% Render: mmdc -i docs/diagrams/how_it_works.mmd -o docs/images/how_it_works.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart LR
+  subgraph CF["Control files"]
+    E["environments.yml<br/>zones · identities · groups"]
+    C["clients.yml<br/>clients · placement<br/>KPI overrides"]
+    R["release.yml<br/>what is released, how"]
+    M["source_types.yml<br/>mappings/"]
+  end
+  S["src/ · shared code<br/>pipelines · metric views<br/>connectors · notebooks"]
+  G["resources/generator.py<br/>run by the Databricks CLI"]
+  T["databricks bundle<br/>validate · plan · deploy · run<br/>-t &lt;zone&gt;_&lt;env&gt;"]
+  E --> G
+  C --> G
+  R --> G
+  M --> G
+  S --> G
+  G --> T

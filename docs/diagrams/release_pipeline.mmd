@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/release_pipeline.mmd -o docs/images/release_pipeline.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Development"]
+    direction LR
+    A["1 · Feature branch:<br/>edit control files"] --> B["2 · Pull request: tests,<br/>validate, plan"] --> C["3 · Merge to main"] --> D["4 · deploy + run<br/>every zone's DEV"]
+  end
+  subgraph R2["Production"]
+    direction LR
+    E["5 · Publish release"] --> F["6 · Approval per zone"] --> G["7 · deploy + run<br/>every zone's PROD"]
+  end
+  R1 --> R2

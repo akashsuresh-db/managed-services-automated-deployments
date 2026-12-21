@@ -1,0 +1,11 @@
+%% Render: mmdc -i docs/diagrams/release_path.mmd -o docs/images/release_path.png -c docs/diagrams/mermaid.json -b white -w 1400 -s 2
+flowchart TB
+  subgraph R1["Build"]
+    direction LR
+    A["1 · Table declared in<br/>release.yml, same PR"] --> B["2 · CI tagging<br/>rules pass"] --> C["3 · deploy_sp deploys;<br/>ingest_sp builds"] --> D["4 · Table exists,<br/>CLOSED by Policy A"]
+  end
+  subgraph R2["Release"]
+    direction LR
+    E["5 · release_sp: column tag,<br/>then release tag"] --> F["6 · Released:<br/>Policy B filters rows"] --> G["7 · Hourly recheck;<br/>untag + alert on drift"]
+  end
+  R1 --> R2

@@ -40,23 +40,9 @@ Every client deployment is roughly **50% shared components and 50% per-client cu
 
 ## 2. How the template works
 
-```mermaid
-flowchart LR
-  subgraph "Control files (edited on a feature branch)"
-    E[environments.yml<br/>where · identities · groups]
-    C[clients.yml<br/>who · placement · KPI overrides]
-    R[release.yml<br/>what is released, how]
-    M[source_types.yml + mappings/]
-  end
-  S[src/ shared code<br/>pipelines · metric views · notebooks]
-  G["resources/generator.py<br/>(run by the Databricks CLI)"]
-  E --> G
-  C --> G
-  R --> G
-  M --> G
-  S --> G
-  G --> T["databricks bundle validate · plan · deploy · run<br/>-t &lt;zone&gt;_&lt;env&gt;"]
-```
+![Control files and shared code feed the generator, which the bundle CLI runs per target](docs/images/how_it_works.png)
+
+<sub>Diagram source: [`docs/diagrams/how_it_works.mmd`](docs/diagrams/how_it_works.mmd)</sub>
 
 1. **Declarative.** The bundle describes the complete desired state of one zone/env: every client placed there and every shared component. A deploy converges the workspace to that state.
 2. **Parameterised.** Hosts, metastores, regions, storage roots, groups and service principals come from `environments.yml`, never from code. The generator is part of the bundle: `databricks bundle` runs it during `validate`, `plan` and `deploy` ([Python support for bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/python/)).
@@ -167,15 +153,9 @@ All three are [catalog-level ABAC row filter policies](https://docs.databricks.c
 
 ### Release path for every table
 
-```mermaid
-flowchart LR
-  A[Table declared in<br/>release.yml, same PR] --> B[CI tagging rules pass]
-  B --> C[deploy_sp deploys;<br/>ingest_sp pipeline builds]
-  C --> D[Table exists<br/>CLOSED by Policy A]
-  D --> E[release_sp: column tag,<br/>then release tag]
-  E --> F[Released:<br/>Policy B filters rows]
-  F --> G[Hourly recheck;<br/>untag + alert on drift]
-```
+![Release path of a table: declared, built closed, tagged, filtered, rechecked](docs/images/release_path.png)
+
+<sub>Diagram source: [`docs/diagrams/release_path.mmd`](docs/diagrams/release_path.mmd)</sub>
 
 [`config/release.yml`](config/release.yml) declares every table the pipeline creates:
 
@@ -375,15 +355,9 @@ databricks bundle run cl_<client>_medallion -t <target>
 
 ## 7. Release pipeline
 
-```mermaid
-flowchart LR
-  A[Feature branch:<br/>edit control files] --> B[PR: tests +<br/>validate + plan]
-  B --> C[Merge to main]
-  C --> D[deploy + run<br/>every zone's DEV]
-  D --> E[Publish release]
-  E --> F[Approval per zone]
-  F --> G[deploy + run<br/>every zone's PROD]
-```
+![Release pipeline: feature branch to dev on merge, then prod per zone after approval](docs/images/release_pipeline.png)
+
+<sub>Diagram source: [`docs/diagrams/release_pipeline.mmd`](docs/diagrams/release_pipeline.mmd)</sub>
 
 [`.github/workflows/finance-pulse.yml`](.github/workflows/finance-pulse.yml) contains only `databricks bundle validate`, `plan`, `deploy` and `run` steps, with `pytest` as the gate. Each target authenticates as its own `deploy_sp` through OAuth M2M ([CI/CD with bundles](https://docs.databricks.com/aws/en/dev-tools/ci-cd/)). An Azure DevOps pipeline can run the same commands.
 
