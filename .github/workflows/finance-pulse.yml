@@ -1,6 +1,6 @@
-# Finance Pulse · portable release pipeline (one bundle, three landing zones, dev -> prod)
+# Finance Pulse · portable release pipeline (one bundle, every landing zone, dev -> prod)
 #
-#   PR       config + offline render tests for ALL six zone/envs; validate + per-client plan
+#   PR       config + offline render tests for ALL zone/envs; validate + per-client plan
 #            for every configured zone (dev and prod)
 #   main     deploy + run + re-deploy (Genie) + checks in every zone's DEV
 #   release  same commit to every zone's PROD, one approval gate per zone (GitHub environment)
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv venv .venv && uv pip install --python .venv/bin/python databricks-bundles==1.25.0 databricks-sdk pyyaml pytest
-      - name: Control file, zones, mappings, offline render of all six targets
+      - name: Control file, zones, mappings, offline render of every target
         run: .venv/bin/python -m pytest -q tests
       - id: zones
         name: Configured zones (placeholders filled)

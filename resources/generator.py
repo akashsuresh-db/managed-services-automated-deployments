@@ -1,7 +1,7 @@
 """
 Finance Pulse · portable resource generator.
 
-Inputs (bundle variables set by the target):   zone (gcp_tfo | azure_tfo | azure_cio)
+Inputs (bundle variables set by the target):   zone (gcp_tfo | azure_tfo | azure_cio | aws_tfo | client_example)
                                                 env  (dev | prod)
                                                 mock (true = map onto the FEVM test workspaces)
 

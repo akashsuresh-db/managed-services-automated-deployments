@@ -106,3 +106,9 @@ def test_add_client_inserts_before_decommission(tmp_path, monkeypatch):
     assert doc["clients"][-1]["name"] == "Litware Bank"
     assert doc["clients"][-1]["release"] == "dev"
     assert (work / "config/mappings/litware_bank.yml").exists()
+
+
+def test_deploy_inputs_resolve_every_zone():
+    """`--cloud/--tenant` pick exactly one zone for every zone in the registry."""
+    pairs = [(v["cloud"], v["tenant"]) for v in ENVS["zones"].values()]
+    assert len(pairs) == len(set(pairs)), "cloud x tenant must be unique per zone"

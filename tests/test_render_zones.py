@@ -61,7 +61,7 @@ def test_real_zone_catalog_per_client(monkeypatch, zone, env):
     plat = rs.catalogs[gen.PLATFORM_KEY]
     assert plat.name == "finance_pulse_platform"
     cloud = envs["zones"][zone]["cloud"]
-    prefix = {"gcp": "gs://", "azure": "abfss://"}[cloud]
+    prefix = {"gcp": "gs://", "azure": "abfss://", "aws": "s3://"}[cloud]
     for k, c in rs.catalogs.items():
         assert c.storage_root.startswith(prefix), (k, c.storage_root)
     for k, s in rs.schemas.items():
@@ -73,7 +73,8 @@ def test_real_zone_catalog_per_client(monkeypatch, zone, env):
 
 
 def test_b2b_guest_group_only_in_cio(monkeypatch):
-    for zone, expect_b2b in [("azure_cio", True), ("azure_tfo", False), ("gcp_tfo", False)]:
+    for zone, expect_b2b in [("azure_cio", True), ("azure_tfo", False), ("gcp_tfo", False),
+                             ("aws_tfo", False), ("client_example", False)]:
         rs, _ = render(monkeypatch, zone, "prod", clients_override=[
             {**c, "zones": [zone]} for c in gen.load_clients()])
         principals = {g.principal for c in rs.catalogs.values() for g in (c.grants or [])}
@@ -148,3 +149,34 @@ def test_zone_without_clients_has_no_build_shard(monkeypatch):
     assert sorted(rs.jobs) == ["fp_orchestrator"]
     iso = next(t for t in rs.jobs["fp_orchestrator"].tasks if t.task_key == "isolation_checks")
     assert [d.task_key for d in iso.depends_on] == ["platform_setup"]
+
+
+@pytest.mark.parametrize("zone", ["aws_tfo", "client_example"])
+def test_unconfigured_zone_is_refused(monkeypatch, zone):
+    """Zones whose values are still <placeholders> cannot be deployed for real."""
+    monkeypatch.setattr(gen, "guard_host", lambda lz: None)
+    b = Bundle(target=f"{zone}_dev", variables={
+        "zone": zone, "env": "dev", "mock": "false", "genie_mode": "always", "simulate_sources": "true",
+        "apply_client_grants": "false", "protect_data": "false", "job_shard_size": "100",
+        "alert_emails": "", "pause_schedule": "PAUSED"})
+    with pytest.raises(AssertionError, match="not configured yet"):
+        gen.landing(b)
+
+
+def test_aws_zone_uses_s3_storage(monkeypatch):
+    rs, _ = render(monkeypatch, "aws_tfo", "prod", clients_override=[
+        {**c, "zones": ["aws_tfo"]} for c in gen.load_clients()])
+    roots = {c.storage_root for k, c in rs.catalogs.items() if k != gen.PLATFORM_KEY}
+    assert roots and all(r.startswith("s3://") and r.endswith(f"/{n}") for r, n in
+                         zip(sorted(roots), sorted(c.name for k, c in rs.catalogs.items() if k != gen.PLATFORM_KEY)))
+
+
+def test_client_owned_zone_holds_only_its_client(monkeypatch):
+    """A client placed in its own (client-owned) account leaves the TFO zone and lands alone there."""
+    clients = [{**c, "zones": ["client_example"]} if c["key"] == "contoso_manufacturing"
+               else {**c, "zones": ["azure_tfo"]} for c in gen.load_clients()]
+    own, _ = render(monkeypatch, "client_example", "prod", clients_override=clients)
+    tfo, _ = render(monkeypatch, "azure_tfo", "prod", clients_override=clients)
+    assert [c.name for k, c in own.catalogs.items() if k != gen.PLATFORM_KEY] == ["contoso_manufacturing"]
+    assert "cl_contoso_manufacturing" not in tfo.catalogs
+    assert "fp-contoso_manufacturing-users" in {g.principal for g in own.catalogs["cl_contoso_manufacturing"].grants}

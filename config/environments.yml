@@ -5,6 +5,14 @@
 #   gcp   · tfo · dev|prod   -> zone gcp_tfo     (GCP or no cloud preference)
 #   azure · tfo · dev|prod   -> zone azure_tfo   (internal projects, no B2B access)
 #   azure · cio · dev|prod   -> zone azure_cio   (client mandates Entra B2B access)
+#   aws   · tfo · dev|prod   -> zone aws_tfo     (projects that must run on AWS)
+#   azure · client_example   -> zone client_example (a client-owned Databricks account;
+#                                copy the block once per client-owned environment)
+#
+# Confirmed from platform telemetry (Dec 2026): gcp_tfo dev europe-west3 and prod
+# europe-west1 in one account with two metastores; azure_tfo dev westeurope and prod
+# northeurope in two accounts with two metastores. azure_cio, aws_tfo and client-owned
+# zones are not yet provisioned for Finance Pulse: their values stay placeholders.
 #
 # Only the SOLUTION is portable (code, pipelines, jobs, Genie, dashboards, grants).
 # DATA never moves with a deploy: each zone/env has its own metastore and storage.
@@ -43,7 +51,7 @@ zones:
         host: https://<gcp-tfo-eu-dev>.gcp.databricks.com
         account_id: <gcp-tfo-account-id>          # same account for dev and prod
         metastore_id: <gcp-tfo-dev-metastore-id>
-        region: europe-west3
+        region: europe-west3                       # Frankfurt
         warehouse_id: <gcp-tfo-dev-warehouse-id>
         storage_root: gs://<tfo-eu-dev-bucket>/finance_pulse/{client}
         ci_principal: <gcp-tfo-dev-ci-sp-application-id>
@@ -51,7 +59,7 @@ zones:
         host: https://<gcp-tfo-eu-prod>.gcp.databricks.com
         account_id: <gcp-tfo-account-id>
         metastore_id: <gcp-tfo-prod-metastore-id>
-        region: europe-west2                       # different region from dev
+        region: europe-west1                       # Belgium; dev is europe-west3 (Frankfurt)
         warehouse_id: <gcp-tfo-prod-warehouse-id>
         storage_root: gs://<tfo-eu-prod-bucket>/finance_pulse/{client}
         ci_principal: <gcp-tfo-prod-ci-sp-application-id>
@@ -60,8 +68,8 @@ zones:
     cloud: azure
     tenant: tfo
     description: Azure TFO EU tenant — internal projects, no B2B access needed
-    # Confirm with the customer: one statement said dev/prod share a metastore, another
-    # said two accounts (two metastores). Set `shared` if it is one metastore.
+    # Confirmed: dev and prod are in two Databricks accounts, so two metastores in two
+    # regions (dev westeurope, prod northeurope). Catalog = client name in both.
     metastore_topology: separate
     identity: entra_id                # TFO Entra tenant, SCIM / automatic identity management
     group_template: fp-{client}-users
@@ -77,9 +85,9 @@ zones:
         ci_principal: <azure-tfo-dev-ci-sp-application-id>
       prod:
         host: https://<adb-azure-tfo-prod>.azuredatabricks.net
-        account_id: <azure-tfo-prod-account-id>
+        account_id: <azure-tfo-prod-account-id>   # second account (not the dev account)
         metastore_id: <azure-tfo-prod-metastore-id>
-        region: westeurope
+        region: northeurope
         warehouse_id: <azure-tfo-prod-warehouse-id>
         storage_root: abfss://finance-pulse@<tfoeuprodstorage>.dfs.core.windows.net/{client}
         ci_principal: <azure-tfo-prod-ci-sp-application-id>
@@ -88,6 +96,7 @@ zones:
     cloud: azure
     tenant: cio
     description: Azure CIO EU tenant — same solution when the client mandates B2B access
+    # Not yet provisioned for Finance Pulse (no workspace visible): all values are placeholders.
     metastore_topology: separate
     identity: entra_id                # CIO Entra tenant
     group_template: fp-{client}-users
@@ -110,6 +119,64 @@ zones:
         warehouse_id: <azure-cio-prod-warehouse-id>
         storage_root: abfss://finance-pulse@<cioeuprodstorage>.dfs.core.windows.net/{client}
         ci_principal: <azure-cio-prod-ci-sp-application-id>
+
+  aws_tfo:
+    cloud: aws
+    tenant: tfo
+    description: TFO on AWS — projects that must run on AWS (not yet provisioned; placeholders)
+    metastore_topology: separate      # one metastore per account+region; dev and prod apart
+    identity: entra_id                # account-level groups provisioned by SCIM from Entra ID
+    group_template: fp-{client}-users
+    b2b: false
+    envs:
+      dev:
+        host: https://<aws-tfo-dev>.cloud.databricks.com
+        account_id: <aws-tfo-account-id>
+        metastore_id: <aws-tfo-dev-metastore-id>
+        region: <eu-west-1>
+        warehouse_id: <aws-tfo-dev-warehouse-id>
+        storage_root: s3://<tfo-aws-dev-bucket>/finance_pulse/{client}
+        ci_principal: <aws-tfo-dev-ci-sp-application-id>
+      prod:
+        host: https://<aws-tfo-prod>.cloud.databricks.com
+        account_id: <aws-tfo-account-id>
+        metastore_id: <aws-tfo-prod-metastore-id>
+        region: <eu-central-1>
+        warehouse_id: <aws-tfo-prod-warehouse-id>
+        storage_root: s3://<tfo-aws-prod-bucket>/finance_pulse/{client}
+        ci_principal: <aws-tfo-prod-ci-sp-application-id>
+
+  # CLIENT-OWNED ENVIRONMENT (example). Some clients require Finance Pulse to run in their
+  # own Databricks account. Copy this block once per such client (rename the key and
+  # tenant, e.g. client_contoso), set its cloud, and place the client with
+  # `zones: [client_contoso]` in clients.yml. The client grants the deploy service
+  # principal access to its workspaces; data, metastore and storage stay in the
+  # client's account and never move with a deploy.
+  client_example:
+    cloud: azure                      # azure | gcp | aws, whichever the client runs
+    tenant: client_example
+    description: Client-owned Databricks account (example; copy per client)
+    metastore_topology: separate
+    identity: client_idp              # groups come from the client's identity provider
+    group_template: fp-{client}-users
+    b2b: false
+    envs:
+      dev:
+        host: https://<client-dev-workspace>.azuredatabricks.net
+        account_id: <client-account-id>
+        metastore_id: <client-dev-metastore-id>
+        region: <client-region>
+        warehouse_id: <client-dev-warehouse-id>
+        storage_root: abfss://finance-pulse@<clientdevstorage>.dfs.core.windows.net/{client}
+        ci_principal: <client-granted-dev-ci-sp-application-id>
+      prod:
+        host: https://<client-prod-workspace>.azuredatabricks.net
+        account_id: <client-account-id>
+        metastore_id: <client-prod-metastore-id>
+        region: <client-region>
+        warehouse_id: <client-prod-warehouse-id>
+        storage_root: abfss://finance-pulse@<clientprodstorage>.dfs.core.windows.net/{client}
+        ci_principal: <client-granted-prod-ci-sp-application-id>
 
 # Names of shared platform objects (identical in every zone/env).
 platform:
@@ -139,3 +206,5 @@ mock:
     gcp_tfo: ""
     azure_tfo: aztfo__
     azure_cio: azcio__
+    aws_tfo: awstfo__
+    client_example: clex__
