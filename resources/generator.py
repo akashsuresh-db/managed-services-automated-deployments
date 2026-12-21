@@ -68,6 +68,7 @@ class V:
     alert_emails: Variable[str]
     pause_schedule: Variable[str]
     genie_mode: Variable[str]
+    access_policies: Variable[str]
 
 
 # ───────────────────────────── config loading ─────────────────────────────
@@ -133,6 +134,9 @@ def load_clients() -> list[dict]:
             assert not missing, f"{key}: direct connection needs {missing}"
         conform = c.get("conform") or {}
         c["conform"] = conform if isinstance(conform, dict) else {}
+        if c.get("groups") is not None:
+            assert isinstance(c["groups"], list) and c["groups"] and all(isinstance(g, str) and g for g in c["groups"]), \
+                f"{key}: groups must be a non-empty list of account groups (or user / service principal ids)"
         c["metrics"] = c.get("metrics") or {}
         assert set(c["metrics"]) <= views, f"{key}: unknown metric view(s) {sorted(set(c['metrics']) - views)}"
         c["mapping_doc"] = _yaml(f"mappings/{c['mapping']}")
@@ -205,12 +209,26 @@ class Landing:
     support_schema: str
     gov_catalog: str
     gov_schema: str
+    container: str = "catalog"          # catalog = one catalog per client; schema = one schema
+    container_catalog: str | None = None  # per client inside an existing zone catalog
+
+    @property
+    def suffix(self) -> str:
+        """`_dev` on dev names only when dev and prod share a metastore."""
+        return "_dev" if self.topology == "shared" and self.env == "dev" else ""
+
+    @property
+    def schema_mode(self) -> bool:
+        return self.container == "schema"
 
     def catalog_name(self, key: str) -> str:
-        """Client catalog: the bare client name. Suffix only if dev+prod share a metastore."""
-        return f"{key}_dev" if self.topology == "shared" and self.env == "dev" else key
+        """Client catalog: the bare client name (catalog mode) or the zone catalog (schema mode)."""
+        return self.container_catalog if self.schema_mode else f"{key}{self.suffix}"
 
-    def groups(self, key: str) -> list[str]:
+    def groups(self, key: str, override: list[str] | None = None) -> list[str]:
+        """Client group(s): the zone templates, or the client's explicit `groups:`."""
+        if override:
+            return list(override)
         g = [self.group_template.format(client=key)]
         if self.b2b_group_template:
             g.append(self.b2b_group_template.format(client=key))
@@ -229,6 +247,21 @@ class Landing:
             self.governance["gov_admins"]]
 
 
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _acl(level: str, principal: str) -> dict:
+    """Workspace ACL entry for a group name, a user e-mail or a service principal application id."""
+    kind = ("service_principal_name" if _UUID.match(principal) else
+            "user_name" if "@" in principal else "group_name")
+    return {"level": level, kind: principal}
+
+
+def _sp_acl(level: str, application_id: str) -> dict:
+    """Workspace ACL entry for a duty service principal (always a service principal)."""
+    return {"level": level, "service_principal_name": application_id}
+
+
 def landing(bundle: Bundle) -> Landing:
     envs = load_environments()
     zone, env = bundle.resolve_variable(V.zone), bundle.resolve_variable(V.env)
@@ -237,6 +270,10 @@ def landing(bundle: Bundle) -> Landing:
     e = z["envs"][env]
     plat = envs["platform"]
     shared_dev = z["metastore_topology"] == "shared" and env == "dev"
+    sfx = "_dev" if shared_dev else ""
+    schema_mode = z.get("client_container", "catalog") == "schema"
+    if schema_mode:
+        assert z.get("container_catalog"), f"zone {zone}: client_container: schema needs container_catalog"
     lz = Landing(
         zone=zone, cloud=z["cloud"], tenant=z["tenant"], env=env,
         host=e["host"], account_id=e["account_id"], warehouse_id=e["warehouse_id"],
@@ -247,12 +284,14 @@ def landing(bundle: Bundle) -> Landing:
         storage_root=e.get("storage_root"),
         identities=dict(e["identities"]),
         governance=dict(z["governance"]),
-        platform_catalog=plat["catalog"] + ("_dev" if shared_dev else ""),
-        platform_schema=plat["schema"],
+        platform_catalog=z["container_catalog"] if schema_mode else plat["catalog"] + sfx,
+        platform_schema=(z.get("platform_schema") or f"fp_{plat['schema']}") + sfx if schema_mode else plat["schema"],
         client_schema=plat["client_schema"],
         support_schema=plat["support_schema"],
-        gov_catalog=plat["governance_catalog"],
-        gov_schema=plat["governance_schema"],
+        gov_catalog=z.get("governance_catalog") or (z["container_catalog"] if schema_mode else plat["governance_catalog"]),
+        gov_schema=z.get("governance_schema") or (f"fp_{plat['governance_schema']}" if schema_mode else plat["governance_schema"]),
+        container="schema" if schema_mode else "catalog",
+        container_catalog=z.get("container_catalog"),
     )
     flat = {**{k: v for k, v in e.items() if k != "identities"}, **e["identities"]}
     missing = [k for k, v in flat.items() if isinstance(v, str) and "<" in v]
@@ -287,8 +326,12 @@ def load_decommissions() -> set[tuple[str, str, str]]:
 def existing_clients(lz: Landing) -> dict[str, dict]:
     """Client catalogs already deployed in this zone/env, found by their fp_ properties."""
     out = {}
-    for obj in _workspace().catalogs.list():
+    w = _workspace()
+    objs = w.schemas.list(catalog_name=lz.container_catalog) if lz.schema_mode else w.catalogs.list()
+    for obj in objs:
         props = obj.properties or {}
+        if props.get("fp_purpose") == "support":
+            continue
         if props.get("fp_client") and props.get("fp_zone") == lz.zone and props.get("fp_env") == lz.env:
             out[props["fp_client"]] = props
     return out
@@ -304,8 +347,10 @@ class ClientNames:
         self.key = c["key"]
         self.rkey = f"cl_{self.key}"                       # bundle resource key prefix
         self.catalog_literal = lz.catalog_name(self.key)
-        self.catalog = f"${{resources.catalogs.{self.rkey}.name}}"
-        self.schema_literal = lz.client_schema
+        # schema mode: the zone catalog exists already (prerequisite); it is not a bundle resource
+        self.catalog = self.catalog_literal if lz.schema_mode else f"${{resources.catalogs.{self.rkey}.name}}"
+        self.schema_literal = f"{self.key}{lz.suffix}" if lz.schema_mode else lz.client_schema
+        self.support_literal = f"{self.schema_literal}_{lz.support_schema}" if lz.schema_mode else lz.support_schema
         self.schema = f"${{resources.schemas.{self.rkey}.name}}"
         self.landing = f"/Volumes/{self.catalog}/{self.schema}/landing"
 
@@ -313,8 +358,19 @@ class ClientNames:
         return f"{self.catalog_literal}.{self.schema_literal}.{obj}"
 
 
-def platform_ref() -> tuple[str, str]:
-    return (f"${{resources.catalogs.{PLATFORM_KEY}.name}}", f"${{resources.schemas.{PLATFORM_KEY}.name}}")
+def platform_ref(lz: "Landing | None" = None) -> tuple[str, str]:
+    cat = lz.platform_catalog if lz is not None and lz.schema_mode else f"${{resources.catalogs.{PLATFORM_KEY}.name}}"
+    return (cat, f"${{resources.schemas.{PLATFORM_KEY}.name}}")
+
+
+def client_locations(here: list[dict], lz: "Landing") -> dict:
+    """Per client: where its data lives and which groups read it (passed to the notebooks)."""
+    out = {}
+    for c in here:
+        n = ClientNames(c, lz)
+        out[n.key] = {"catalog": n.catalog_literal, "schema": n.schema_literal,
+                      "support": n.support_literal, "groups": lz.groups(n.key, c.get("groups"))}
+    return out
 
 
 def gold_built(bundle: Bundle, n: ClientNames) -> bool:
@@ -346,41 +402,49 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
     r = Resources()
     n = ClientNames(c, lz)
     protect = bundle.resolve_variable(V.protect_data) == "true"
-    groups = [] if retained else lz.groups(n.key)     # an offboarded client's users lose access
+    groups = [] if retained else lz.groups(n.key, c.get("groups"))  # offboarded: users lose access
     life = {"lifecycle": {"prevent_destroy": True}} if protect else {}
     tags = {"fp_client": n.key, "fp_source_type": c["source_type"],
             "fp_zone": lz.zone, "fp_cloud": lz.cloud, "fp_tenant": lz.tenant, "fp_env": lz.env}
     ingest, release, access = lz.sp("ingest_sp"), lz.sp("release_sp"), lz.sp("access_sp")
+    deploy = lz.sp("deploy_sp")
+    # Privileges per duty. Catalog mode grants them on the client catalog; schema mode on the
+    # client schema (USE CATALOG on the zone catalog is a prerequisite for the duty principals).
+    duty_privs = [
+        (ingest, ["USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE", "CREATE_MATERIALIZED_VIEW"]),
+        (release, ["USE_SCHEMA", "SELECT", "APPLY_TAG", "CREATE_TABLE"]),
+        (access, ["USE_SCHEMA", "SELECT"]),
+        (deploy, ["USE_SCHEMA", "SELECT"]),          # isolation checks and benchmarks
+    ]
 
     # 1 · Data containers + grants. The deploy SP owns them. People get read access only
     #     (no CREATE TABLE in finance); writes are reserved to ingest_sp, tagging to release_sp.
     storage_root = lz.storage_root.format(client=n.key) if lz.storage_root else None
-    r.add_catalog(n.rkey, Catalog.from_dict({
-        "name": n.catalog_literal,
-        "comment": f"Finance Pulse client · {c['name']} · {lz.zone}/{lz.env}",
-        "properties": tags,
-        **({"storage_root": storage_root} if storage_root else {}),
-        "grants": _grants([(g, ["USE_CATALOG"]) for g in groups] + [
-            (ingest, ["USE_CATALOG", "USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE",
-                      "CREATE_MATERIALIZED_VIEW"]),
-            (release, ["USE_CATALOG", "USE_SCHEMA", "SELECT", "APPLY_TAG", "CREATE_TABLE"]),
-            (access, ["USE_CATALOG", "USE_SCHEMA", "SELECT"]),
-        ]),
-        **life,
-    }))
+    if not lz.schema_mode:
+        r.add_catalog(n.rkey, Catalog.from_dict({
+            "name": n.catalog_literal,
+            "comment": f"Finance Pulse client · {c['name']} · {lz.zone}/{lz.env}",
+            "properties": tags,
+            **({"storage_root": storage_root} if storage_root else {}),
+            "grants": _grants([(g, ["USE_CATALOG"]) for g in groups]
+                              + [(sp, ["USE_CATALOG", *pr]) for sp, pr in duty_privs]),
+            **life,
+        }))
     r.add_schema(n.rkey, Schema.from_dict({
         "catalog_name": n.catalog,
         "name": n.schema_literal,
         "comment": f"Finance Pulse client · {c['name']} · source {c['source_type']}",
         "properties": tags,
-        "grants": _grants([(g, ["USE_SCHEMA", "SELECT"]) for g in groups]),
+        **({"storage_root": storage_root} if storage_root and lz.schema_mode else {}),
+        "grants": _grants([(g, ["USE_SCHEMA", "SELECT"]) for g in groups]
+                          + (duty_privs if lz.schema_mode else [])),
         **life,
     }))
     # Support schema: tagged release_status = support by the orchestrator (Policy S).
     # Members of support_active (time-boxed by fp_support_access) may create tables here only.
     r.add_schema(f"{n.rkey}_support", Schema.from_dict({
         "catalog_name": n.catalog,
-        "name": lz.support_schema,
+        "name": n.support_literal,
         "comment": f"Time-boxed support work for {c['name']} (Policy S: support_active only)",
         "properties": {**tags, "fp_purpose": "support"},
         "grants": _grants([
@@ -452,7 +516,7 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
     mapping = {e: c["mapping_doc"][e] for e in c["entities"] if e in c["mapping_doc"]}
     pipeline_key = f"{n.rkey}_medallion"
     r.add_pipeline(pipeline_key, Pipeline.from_dict({
-        "name": f"fp_{n.key}_medallion",
+        "name": f"fp_{n.key}{lz.suffix}_medallion",  # unique per workspace (shared dev+prod)
         "catalog": n.catalog,
         "schema": n.schema,
         "serverless": True,
@@ -462,8 +526,10 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
         "libraries": [{"file": {"path": f"{PIPELINE_ROOT}/{lib}"}} for lib in libraries],
         "tags": tags,
         **lz.run_as("ingest_sp"),
-        **({"permissions": [{"level": "CAN_RUN", "group_name": lz.governance["operators"]}]}
-           if lz.governance.get("operators") else {}),
+        # the build job (ingest_sp) triggers the update; operators may re-run it
+        # deploy_sp reads update state for the isolation checks
+        "permissions": [_sp_acl("CAN_RUN", ingest), _sp_acl("CAN_VIEW", deploy)] + ([_acl("CAN_RUN", lz.governance["operators"])]
+                                                    if lz.governance.get("operators") else []),
         "configuration": {
             "fp.client_id": n.key,
             "fp.client_name": c["name"],
@@ -492,7 +558,7 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
             "description": f"Finance KPIs for {c['name']} only. Data: {n.catalog_literal}.{n.schema_literal}.",
             "warehouse_id": lz.warehouse_id,
             "serialized_space": json.dumps(genie_space_body(c, n)),
-            "permissions": [{"level": "CAN_RUN", "group_name": g} for g in groups],
+            "permissions": [_acl("CAN_RUN", g) for g in groups],
         }))
 
     # 5 · AI/BI dashboard per client over its metric views. embed_credentials = false: each
@@ -506,12 +572,12 @@ def client_resources(c: dict, bundle: Bundle, lz: Landing, sources: dict,
             "dataset_catalog": n.catalog,
             "dataset_schema": n.schema,
             "embed_credentials": False,
-            "permissions": [{"level": "CAN_READ", "group_name": g} for g in groups],
+            "permissions": [_acl("CAN_READ", g) for g in groups],
         }))
 
     # 6 · Build lane (run as ingest_sp): register -> ingest -> build.
-    pcat, psch = platform_ref()
-    groups_all = lz.groups(n.key)
+    pcat, psch = platform_ref(lz)
+    groups_all = lz.groups(n.key, c.get("groups"))
     register = {
         "task_key": f"register_{n.key}",
         "notebook_task": {
@@ -625,28 +691,36 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
     ingest, release, access = lz.sp("ingest_sp"), lz.sp("release_sp"), lz.sp("access_sp")
     labels = {"fp_zone": lz.zone, "fp_cloud": lz.cloud, "fp_tenant": lz.tenant, "fp_env": lz.env}
 
-    r.add_catalog(PLATFORM_KEY, Catalog.from_dict({
-        "name": lz.platform_catalog,
-        "comment": f"Finance Pulse platform · {lz.zone}/{lz.env} (control metadata, no client rows)",
-        **({"storage_root": lz.storage_root.format(client="_platform")} if lz.storage_root else {}),
-        "grants": _grants([(sp, ["USE_CATALOG", "USE_SCHEMA", "SELECT", "MODIFY"])
-                           for sp in (ingest, release, access)]),
-        **life,
-    }))
+    deploy = lz.sp("deploy_sp")
+    plat_privs = [(sp, ["USE_SCHEMA", "SELECT", "MODIFY"]) for sp in (ingest, release, access)] + [
+        (deploy, ["USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE"])]   # setup, checks, benchmarks
+    if not lz.schema_mode:
+        r.add_catalog(PLATFORM_KEY, Catalog.from_dict({
+            "name": lz.platform_catalog,
+            "comment": f"Finance Pulse platform · {lz.zone}/{lz.env} (control metadata, no client rows)",
+            **({"storage_root": lz.storage_root.format(client="_platform")} if lz.storage_root else {}),
+            "grants": _grants([(sp, ["USE_CATALOG", *pr]) for sp, pr in plat_privs]),
+            **life,
+        }))
     r.add_schema(PLATFORM_KEY, Schema.from_dict({
-        "catalog_name": f"${{resources.catalogs.{PLATFORM_KEY}.name}}",
+        "catalog_name": lz.platform_catalog if lz.schema_mode else f"${{resources.catalogs.{PLATFORM_KEY}.name}}",
         "name": lz.platform_schema,
         "comment": "Client registry, run log, isolation results, governance findings, approved cross-client aggregates",
         "properties": labels,
+        **({"grants": _grants(plat_privs)} if lz.schema_mode else {}),
         **life,
     }))
-    # Operators (platform on-call) may trigger the platform jobs; they cannot change them.
-    run_perm = ({"permissions": [{"level": "CAN_MANAGE_RUN", "group_name": lz.governance["operators"]}]}
-                if lz.governance.get("operators") else {})
-    pcat, psch = platform_ref()
+    # The orchestrator (deploy_sp) triggers the other platform jobs, so deploy_sp holds
+    # CAN_MANAGE_RUN on them whoever deployed the bundle. Operators (platform on-call) may
+    # trigger the platform jobs; they cannot change them.
+    run_perm = {"permissions": [_sp_acl("CAN_MANAGE_RUN", lz.sp("deploy_sp"))]
+                + ([_acl("CAN_MANAGE_RUN", lz.governance["operators"])] if lz.governance.get("operators") else [])}
+    pcat, psch = platform_ref(lz)
     common = {"common_catalog": pcat, "common_schema": psch}
     gov = {"gov_catalog": lz.gov_catalog, "gov_schema": lz.gov_schema}
-    catalogs = ",".join(ClientNames(c, lz).catalog_literal for c in here)
+    locations = client_locations(here, lz)
+    clients_json = json.dumps(locations, sort_keys=True)
+    policies_on = bundle.resolve_variable(V.access_policies) == "true"
     client_column = load_release()["client_column"]
 
     # Build shards (ingest_sp) and release shards (release_sp), same client grouping.
@@ -675,7 +749,9 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
         "tasks": [{"task_key": "sync_client_access", "notebook_task": {
             "notebook_path": "src/notebooks/sync_client_access.py",
             "base_parameters": {**gov, "zone": lz.zone, "env": lz.env, "access": json.dumps(
-                {c["key"]: lz.groups(c["key"]) for c in here})}}}],
+                {k: v["groups"] for k, v in locations.items()}),
+                # schema mode: client groups also need USE CATALOG on the shared zone catalog
+                "use_catalog": lz.container_catalog if lz.schema_mode else ""}}}],
         **notify,
     }))
 
@@ -692,13 +768,15 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
             {"task_key": "platform_setup",
              "notebook_task": {"notebook_path": "src/notebooks/platform_setup.py",
                                "base_parameters": {**common, "active_clients": ",".join(lanes)}}},
-            {"task_key": "secure_catalogs", "depends_on": [{"task_key": "platform_setup"}],
-             "notebook_task": {"notebook_path": "src/notebooks/secure_catalogs.py",
-                               "base_parameters": {**gov, "catalogs": catalogs,
-                                                   "support_schema": lz.support_schema,
-                                                   "exempt": ",".join(lz.exempt),
-                                                   "support_all": lz.governance["support_all"]}}},
-            {"task_key": "access_sync", "depends_on": [{"task_key": "secure_catalogs"}],
+            *([{"task_key": "secure_catalogs", "depends_on": [{"task_key": "platform_setup"}],
+                "notebook_task": {"notebook_path": "src/notebooks/secure_catalogs.py",
+                                  "base_parameters": {**gov, "clients": clients_json,
+                                                      "container": lz.container,
+                                                      "exempt": ",".join(lz.exempt),
+                                                      "support_all": lz.governance["support_all"]}}}]
+              if policies_on else []),
+            {"task_key": "access_sync",
+             "depends_on": [{"task_key": "secure_catalogs" if policies_on else "platform_setup"}],
              "run_job_task": {"job_id": "${resources.jobs.fp_access_sync.id}"}},
             *[{"task_key": f"run_{k}", "depends_on": [{"task_key": "access_sync"}],
                "run_job_task": {"job_id": f"${{resources.jobs.{k}.id}}"}} for k, _ in build_jobs],
@@ -723,7 +801,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
         "schedule": {"quartz_cron_expression": "0 15 * * * ?", "timezone_id": "UTC", "pause_status": pause},
         "tasks": [{"task_key": "governance_audit", "notebook_task": {
             "notebook_path": "src/notebooks/governance_audit.py",
-            "base_parameters": {**common, "catalogs": catalogs, "client_column": client_column,
+            "base_parameters": {**common, "clients": clients_json, "client_column": client_column,
                                 "service_principals": ",".join(lz.identities[d] for d in DUTIES),
                                 "deploy_sp": lz.sp("deploy_sp"), "closed_hours": "6",
                                 "lookback_hours": "2"}}}],
@@ -733,8 +811,7 @@ def platform_resources(here: list[dict], lanes: dict[str, list[dict]], releases:
     # Support access (access_sp): grant on a ticket, revoke, and an hourly safety net.
     support_params = {**common, **gov, "account_host": ACCOUNT_HOSTS[lz.cloud],
                       "account_id": lz.account_id, "support_active": lz.governance["support_active"],
-                      "group_template": lz.group_template, "groups_managed_by": lz.groups_managed_by,
-                      "support_schema": lz.support_schema, "catalogs": catalogs,
+                      "groups_managed_by": lz.groups_managed_by, "clients": clients_json,
                       "secret_scope": "fp_access"}
     r.add_job("fp_support_access", Job.from_dict({
         "name": "fp_support_access", **lz.run_as("access_sp"), **run_perm,

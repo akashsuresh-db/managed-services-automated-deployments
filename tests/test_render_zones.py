@@ -35,10 +35,11 @@ def filled(envs):
 
 
 def render(monkeypatch, zone, env, clients_override=None, topology=None, existing=None,
-           approvals=None):
+           approvals=None, zone_extra=None, policies="true"):
     envs = filled(REAL)
     if topology:
         envs["zones"][zone]["metastore_topology"] = topology
+    envs["zones"][zone].update(zone_extra or {})
     monkeypatch.setattr(gen, "load_environments", lambda: envs)
     monkeypatch.setattr(gen, "guard_host", lambda lz: None)
     monkeypatch.setattr(gen, "existing_clients", lambda lz: existing or {})
@@ -48,7 +49,7 @@ def render(monkeypatch, zone, env, clients_override=None, topology=None, existin
     b = Bundle(target=f"{zone}_{env}", variables={
         "zone": zone, "env": env, "genie_mode": "always",
         "protect_data": "true" if env == "prod" else "false", "job_shard_size": "100",
-        "alert_emails": "", "pause_schedule": "PAUSED"})
+        "alert_emails": "", "pause_schedule": "PAUSED", "access_policies": policies})
     return gen.load_resources(b), envs
 
 
@@ -154,7 +155,7 @@ def test_unconfigured_zone_is_refused(monkeypatch, zone):
     monkeypatch.setattr(gen, "guard_host", lambda lz: None)
     b = Bundle(target=f"{zone}_dev", variables={
         "zone": zone, "env": "dev", "genie_mode": "always", "protect_data": "false", "job_shard_size": "100",
-        "alert_emails": "", "pause_schedule": "PAUSED"})
+        "alert_emails": "", "pause_schedule": "PAUSED", "access_policies": "true"})
     with pytest.raises(AssertionError, match="not configured yet"):
         gen.landing(b)
 
@@ -339,9 +340,107 @@ def test_direct_connection_requires_settings(monkeypatch):
 def test_operators_may_run_platform_jobs_and_client_builds(monkeypatch):
     rs, envs = render(monkeypatch, "azure_tfo", "prod", clients_override=all_in("azure_tfo"))
     op = envs["zones"]["azure_tfo"]["governance"]["operators"]
+    ids = envs["zones"]["azure_tfo"]["envs"]["prod"]["identities"]
     for key, job in rs.jobs.items():
-        levels = {(getattr(p.level, "value", p.level), p.group_name) for p in job.permissions or []}
-        assert levels == {("CAN_MANAGE_RUN", op)}, key   # trigger only; definitions stay CI-owned
+        levels = {(getattr(p.level, "value", p.level), p.group_name or p.service_principal_name)
+                  for p in job.permissions or []}
+        # trigger only; definitions stay CI-owned (deploy_sp: the orchestrator triggers the jobs)
+        assert levels == {("CAN_MANAGE_RUN", op), ("CAN_MANAGE_RUN", ids["deploy_sp"])}, key
     for key, p in rs.pipelines.items():
         if key.endswith("_medallion"):
-            assert [(getattr(x.level, "value", x.level), x.group_name) for x in p.permissions] == [("CAN_RUN", op)]
+            assert {(getattr(x.level, "value", x.level), x.group_name or x.service_principal_name)
+                    for x in p.permissions} == {("CAN_RUN", op), ("CAN_RUN", ids["ingest_sp"]),
+                                               ("CAN_VIEW", ids["deploy_sp"])}
+
+
+SCHEMA_MODE = {"client_container": "schema", "container_catalog": "zone_cat"}
+
+
+def _here(zone):
+    return [{**c, "zones": [zone]} for c in gen.load_clients()]
+
+
+def _job_params(job):
+    return {t.task_key: (t.notebook_task.base_parameters if t.notebook_task else None) for t in job.tasks}
+
+
+def test_schema_mode_places_clients_as_schemas(monkeypatch):
+    rs, _ = render(monkeypatch, "azure_tfo", "dev", clients_override=_here("azure_tfo"),
+                   zone_extra=SCHEMA_MODE)
+    assert not rs.catalogs, "schema mode creates no catalogs"
+    keys = client_keys("dev")
+    client = {k: s for k, s in rs.schemas.items() if k.startswith("cl_") and not k.endswith("_support")}
+    assert sorted(s.name for s in client.values()) == keys
+    assert all(s.catalog_name == "zone_cat" for s in rs.schemas.values())
+    assert rs.schemas["cl_northwind_retail_support"].name == "northwind_retail_support"
+    assert rs.schemas[gen.PLATFORM_KEY].name == "fp_control"
+    # duty privileges move from the (absent) catalog to the client schema
+    principals = {g.principal for g in rs.schemas["cl_northwind_retail"].grants}
+    assert "fp-northwind_retail-users" in principals and len(principals) >= 5
+    # notebooks receive the client location map instead of catalog names
+    params = _job_params(rs.jobs["fp_orchestrator"])
+    loc = json.loads(params["secure_catalogs"]["clients"])["northwind_retail"]
+    assert loc == {"catalog": "zone_cat", "schema": "northwind_retail",
+                   "support": "northwind_retail_support", "groups": ["fp-northwind_retail-users"]}
+    sync = _job_params(rs.jobs["fp_access_sync"])["sync_client_access"]
+    assert sync["use_catalog"] == "zone_cat"
+
+
+def test_schema_mode_shared_metastore_suffixes_schemas(monkeypatch):
+    rs, _ = render(monkeypatch, "azure_tfo", "dev", topology="shared",
+                   clients_override=_here("azure_tfo"), zone_extra=SCHEMA_MODE)
+    assert rs.schemas["cl_northwind_retail"].name == "northwind_retail_dev"
+    assert rs.schemas["cl_northwind_retail_support"].name == "northwind_retail_dev_support"
+    assert rs.schemas[gen.PLATFORM_KEY].name == "fp_control_dev"
+    rs, _ = render(monkeypatch, "azure_tfo", "prod", topology="shared",
+                   clients_override=_here("azure_tfo"), zone_extra=SCHEMA_MODE)
+    assert rs.schemas["cl_northwind_retail"].name == "northwind_retail"
+    assert rs.schemas["cl_northwind_retail"].lifecycle.prevent_destroy
+
+
+def test_schema_mode_requires_container_catalog(monkeypatch):
+    with pytest.raises(Exception, match="container_catalog"):
+        render(monkeypatch, "azure_tfo", "dev", zone_extra={"client_container": "schema"})
+
+
+def test_access_policies_off_skips_secure_catalogs(monkeypatch):
+    on, _ = render(monkeypatch, "azure_tfo", "dev")
+    off, _ = render(monkeypatch, "azure_tfo", "dev", policies="false")
+    assert "secure_catalogs" in _job_params(on.jobs["fp_orchestrator"])
+    tasks = {t.task_key: t for t in off.jobs["fp_orchestrator"].tasks}
+    assert "secure_catalogs" not in tasks
+    assert [d.task_key for d in tasks["access_sync"].depends_on] == ["platform_setup"]
+
+
+def test_client_groups_override(monkeypatch):
+    clients = [{**c, "zones": ["azure_tfo"], **({"groups": ["finance_controllers"]}
+               if c["key"] == "northwind_retail" else {})} for c in gen.load_clients()]
+    rs, _ = render(monkeypatch, "azure_tfo", "prod", clients_override=clients)
+    principals = {g.principal for g in rs.catalogs["cl_northwind_retail"].grants}
+    assert "finance_controllers" in principals and "fp-northwind_retail-users" not in principals
+
+
+def test_duty_principals_can_run_what_they_orchestrate(monkeypatch):
+    """The orchestrator (deploy_sp) triggers the jobs and reads pipelines whoever deployed them."""
+    rs, envs = render(monkeypatch, "gcp_tfo", "prod", clients_override=_here("gcp_tfo"))
+    ids = envs["zones"]["gcp_tfo"]["envs"]["prod"]["identities"]
+    for key in PLATFORM_JOBS:
+        assert any(p.service_principal_name == ids["deploy_sp"]
+                   and getattr(p.level, "value", p.level) == "CAN_MANAGE_RUN"
+                   for p in rs.jobs[key].permissions), key
+    for p in rs.pipelines.values():
+        levels = {(x.service_principal_name, getattr(x.level, "value", x.level)) for x in p.permissions}
+        assert (ids["ingest_sp"], "CAN_RUN") in levels and (ids["deploy_sp"], "CAN_VIEW") in levels
+
+
+def test_pipeline_names_unique_when_dev_and_prod_share_a_workspace(monkeypatch):
+    dev, _ = render(monkeypatch, "azure_tfo", "dev", topology="shared", clients_override=_here("azure_tfo"))
+    prod, _ = render(monkeypatch, "azure_tfo", "prod", topology="shared", clients_override=_here("azure_tfo"))
+    assert not {p.name for p in dev.pipelines.values()} & {p.name for p in prod.pipelines.values()}
+
+
+def test_client_principals_map_to_acl_kinds():
+    assert gen._acl("CAN_READ", "fp-x-users") == {"level": "CAN_READ", "group_name": "fp-x-users"}
+    assert gen._acl("CAN_READ", "a@b.com") == {"level": "CAN_READ", "user_name": "a@b.com"}
+    sp = "cb9c47c6-e3bf-426f-a1b7-1298cefb0f86"
+    assert gen._acl("CAN_RUN", sp) == {"level": "CAN_RUN", "service_principal_name": sp}

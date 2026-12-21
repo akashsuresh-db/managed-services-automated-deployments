@@ -63,19 +63,31 @@ for c in clients:
 # COMMAND ----------
 # 4 · grants: a client's group must hold nothing on another client's schema
 schemas = {(c["catalog_name"], c["schema_name"]): c["client_id"] for c in clients}
+METADATA_ONLY = {"READ METADATA", "READ_METADATA", "BROWSE", "USE CATALOG", "USE_CATALOG"}
 for c in clients:
     groups = [g for g in (c.get("group_name"), c.get("b2b_group")) if g]  # B2B guests (CIO zone)
     if not groups:
         add(c["client_id"], "grants", False, "no client group registered"); continue
     for g in groups:
-        leaks, own = [], []
+        leaks, own, inherited = [], [], []
         try:
             for (ct, sc), owner in schemas.items():
                 rows = spark.sql(f"SHOW GRANTS `{g}` ON SCHEMA `{ct}`.`{sc}`").collect()
-                (own if owner == c["client_id"] else leaks).extend(f"{ct}.{sc}:{r.ActionType}" for r in rows)
+                for r in rows:
+                    item = f"{ct}.{sc}:{r.ActionType}@{r.ObjectType}"
+                    if owner == c["client_id"]:
+                        own.append(item)
+                    # A metadata-only grant inherited from the metastore or the catalog (for
+                    # example BROWSE for all account users) reaches every client alike and
+                    # exposes no rows; it is recorded, not failed. Anything else is a leak.
+                    elif r.ObjectType in ("METASTORE", "CATALOG") and r.ActionType in METADATA_ONLY:
+                        inherited.append(item)
+                    else:
+                        leaks.append(item)
         except Exception as e:  # e.g. PRINCIPAL_DOES_NOT_EXIST: group not synced from the IdP
             add(c["client_id"], f"grants:{g}", False, f"group check failed: {e}"[:500]); continue
-        add(c["client_id"], f"grants:{g}", not leaks and bool(own), f"own={len(own)} foreign={leaks}")
+        add(c["client_id"], f"grants:{g}", not leaks and bool(own),
+            f"own={len(own)} foreign={leaks} inherited_metadata_only={sorted(set(inherited))}"[:1000])
 
 # COMMAND ----------
 # 5 · Genie scope + pipeline run log

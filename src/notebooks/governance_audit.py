@@ -14,12 +14,18 @@
 
 # COMMAND ----------
 import datetime as dt, uuid
-P = ["common_catalog", "common_schema", "catalogs", "client_column", "service_principals",
+import json
+
+P = ["common_catalog", "common_schema", "clients", "client_column", "service_principals",
      "deploy_sp", "closed_hours", "lookback_hours"]
 for p in P:
     dbutils.widgets.text(p, "")
 a = {p: dbutils.widgets.get(p) for p in P}
-catalogs = [c for c in a["catalogs"].split(",") if c]
+clients = json.loads(a["clients"] or "{}")
+catalogs = sorted({c["catalog"] for c in clients.values()})
+# only the client schemas: in schema mode the zone catalog may hold other schemas too
+schemas = sorted({s for c in clients.values() for s in (c["schema"], c["support"])})
+schema_in = ",".join(f"'{s}'" for s in schemas) or "''"
 sps = [s for s in a["service_principals"].split(",") if s]
 in_list = lambda xs: ",".join(f"'{x}'" for x in xs) or "''"  # noqa: E731
 run_id, now, findings = str(uuid.uuid4()), dt.datetime.utcnow(), []
@@ -29,7 +35,8 @@ add = lambda kind, obj, detail: findings.append((run_id, now, kind, obj, str(det
 # Recheck released client tables.
 for cat in catalogs:
     rel = spark.sql(f"""SELECT schema_name, table_name FROM `{cat}`.information_schema.table_tags
-                        WHERE tag_name = 'release_status' AND tag_value = 'client_rls'""").collect()
+                        WHERE tag_name = 'release_status' AND tag_value = 'client_rls'
+                          AND schema_name IN ({schema_in})""").collect()
     for r in rel:
         cols = [x.column_name for x in spark.sql(f"""SELECT column_name FROM `{cat}`.information_schema.column_tags
             WHERE schema_name = '{r.schema_name}' AND table_name = '{r.table_name}'
@@ -49,7 +56,7 @@ for cat in catalogs:
           ON g.schema_name = t.table_schema AND g.table_name = t.table_name AND g.tag_name = 'release_status'
         LEFT JOIN `{cat}`.information_schema.schema_tags s
           ON s.schema_name = t.table_schema AND s.tag_name = 'release_status'
-        WHERE t.table_schema <> 'information_schema' AND g.tag_value IS NULL AND s.tag_value IS NULL
+        WHERE t.table_schema IN ({schema_in}) AND g.tag_value IS NULL AND s.tag_value IS NULL
           AND t.table_name NOT LIKE 'bronze\\_%' AND t.table_name NOT LIKE 'lfc\\_%'
           AND t.created < current_timestamp() - INTERVAL {int(a['closed_hours'])} HOURS""").collect()
     for r in closed:

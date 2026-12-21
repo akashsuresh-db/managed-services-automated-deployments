@@ -21,13 +21,16 @@ sec = f"`{a['gov_catalog']}`.`{a['gov_schema']}`"
 
 # COMMAND ----------
 managed = f" MANAGED LOCATION '{a['storage_root']}'" if a["storage_root"] else ""
-spark.sql(f"CREATE CATALOG IF NOT EXISTS `{a['gov_catalog']}`{managed} COMMENT 'Governance objects (gov_admins only)'")
+# Schema mode keeps gov.sec in the existing zone catalog: create the catalog only if missing.
+created_catalog = not spark.sql(f"SHOW CATALOGS LIKE '{a['gov_catalog']}'").collect()
+if created_catalog:
+    spark.sql(f"CREATE CATALOG `{a['gov_catalog']}`{managed} COMMENT 'Governance objects (gov_admins only)'")
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {sec} COMMENT 'Client access mapping and access-policy functions'")
 
 spark.sql(f"""CREATE TABLE IF NOT EXISTS {sec}.client_access (
-  client STRING NOT NULL, group_name STRING NOT NULL, zone STRING, env STRING,
+  client STRING NOT NULL, group_name STRING NOT NULL, zone STRING NOT NULL, env STRING NOT NULL,
   source STRING, updated_at TIMESTAMP,
-  CONSTRAINT client_access_pk PRIMARY KEY (client, group_name))
+  CONSTRAINT client_access_pk PRIMARY KEY (client, group_name, zone, env))
 COMMENT 'Group -> client mapping read by client_filter(). Written only by access_sp from config/clients.yml.'""")
 
 spark.sql(f"""CREATE TABLE IF NOT EXISTS {sec}.support_access (
@@ -65,7 +68,9 @@ for stmt in [
     f"GRANT USE SCHEMA ON SCHEMA {sec} TO `{a['deploy_sp']}`",
     f"GRANT EXECUTE ON SCHEMA {sec} TO `{a['deploy_sp']}`",
     f"GRANT SELECT ON TABLE {sec}.client_access TO `{a['release_sp']}`",
-    f"ALTER CATALOG `{a['gov_catalog']}` OWNER TO `{a['gov_admins']}`",
+    f"ALTER SCHEMA {sec} OWNER TO `{a['gov_admins']}`",
+    # a catalog created here belongs to gov_admins; an existing zone catalog keeps its owner
+    *([f"ALTER CATALOG `{a['gov_catalog']}` OWNER TO `{a['gov_admins']}`"] if created_catalog else []),
 ]:
     spark.sql(stmt)
 print(f"governance objects ready in {a['gov_catalog']}.{a['gov_schema']}")

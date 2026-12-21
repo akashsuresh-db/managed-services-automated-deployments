@@ -16,14 +16,16 @@
 
 # COMMAND ----------
 import datetime as dt
+import json
 P = ["action", "ticket_id", "client", "user_name", "hours", "retention_hours", "gov_catalog", "gov_schema",
-     "account_host", "account_id", "support_active", "group_template", "groups_managed_by",
-     "support_schema", "catalogs", "secret_scope", "common_catalog", "common_schema"]
+     "account_host", "account_id", "support_active", "groups_managed_by",
+     "clients", "secret_scope", "common_catalog", "common_schema"]
 for p in P:
     dbutils.widgets.text(p, "")
 a = {p: dbutils.widgets.get(p) for p in P}
 log = f"`{a['gov_catalog']}`.`{a['gov_schema']}`.support_access"
 idp = a["groups_managed_by"] == "idp"
+clients = json.loads(a["clients"] or "{}")   # client -> catalog, schema, support schema, groups
 now = dt.datetime.utcnow()
 esc = lambda s: s.replace("'", "''")  # noqa: E731
 
@@ -48,19 +50,21 @@ def membership(op, user, groups):
                          else [Patch(op=PatchOp.REMOVE, path=f'members[value eq "{uid}"]')])
 
 def groups_for(client):
-    return [a["support_active"], a["group_template"].format(client=client)]
+    return [a["support_active"], *clients.get(client, {}).get("groups", [])]
 
 def drop_support_tables(client=None, ticket=None, older_than_hours=None):
-    cats = [c for c in a["catalogs"].split(",") if c and (client is None or c in (client, f"{client}_dev"))]
-    for cat in cats:
+    for key, loc in clients.items():
+        if client is not None and key != client:
+            continue
+        cat, sup = loc["catalog"], loc["support"]
         rows = spark.sql(f"SELECT table_name, created FROM `{cat}`.information_schema.tables "
-                         f"WHERE table_schema = '{a['support_schema']}'").collect()
+                         f"WHERE table_schema = '{sup}'").collect()
         for r in rows:
             old = older_than_hours is not None and r.created < now - dt.timedelta(hours=older_than_hours)
             mine = ticket is not None and ticket.lower().replace("-", "_") in r.table_name.lower()
             if old or mine:
-                spark.sql(f"DROP TABLE IF EXISTS `{cat}`.`{a['support_schema']}`.`{r.table_name}`")
-                print(f"dropped {cat}.{a['support_schema']}.{r.table_name}")
+                spark.sql(f"DROP TABLE IF EXISTS `{cat}`.`{sup}`.`{r.table_name}`")
+                print(f"dropped {cat}.{sup}.{r.table_name}")
 
 # COMMAND ----------
 action = a["action"]
@@ -68,12 +72,13 @@ if action == "grant":
     assert a["ticket_id"] and a["client"] and a["user_name"], "grant needs ticket_id, client and user_name"
     hours = int(a["hours"] or 24)
     assert 0 < hours <= 72, "support access is limited to 72 hours"
+    assert a["client"] in clients, f"unknown client {a['client']} in this zone/env"
     membership("add", a["user_name"], groups_for(a["client"]))
     spark.sql(f"""INSERT INTO {log} VALUES ('{esc(a['ticket_id'])}', '{esc(a['client'])}', '{esc(a['user_name'])}',
         current_timestamp(), current_timestamp() + INTERVAL {hours} HOURS, NULL,
         '{'REQUESTED_IN_IDP' if idp else 'ACTIVE'}', 'granted by fp_support_access')""")
     print(f"{a['user_name']} -> {a['client']} for {hours}h on ticket {a['ticket_id']} "
-          f"(name support tables with the ticket id, e.g. {a['support_schema']}.{a['ticket_id'].lower().replace('-', '_')}_analysis)")
+          f"(name support tables with the ticket id, e.g. {clients.get(a['client'], {}).get('support', 'support')}.{a['ticket_id'].lower().replace('-', '_')}_analysis)")
 
 elif action == "revoke":
     rows = spark.sql(f"SELECT * FROM {log} WHERE ticket_id = '{esc(a['ticket_id'])}' AND revoked_at IS NULL").collect()

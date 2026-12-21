@@ -48,14 +48,19 @@ variables:
   alert_emails:
     description: Comma-separated platform-team emails for job failures and governance alerts.
     default: ""
+  access_policies:
+    description: "true = attach the catalog/schema ABAC policies (needs the governed tags); false skips them (for example where the governed tags are not yet available)."
+    default: "true"
   pause_schedule:
     description: PAUSED or UNPAUSED for the scheduled jobs (daily build, governance audit, support safety net).
     default: PAUSED
 
-# Deployed by the zone/env deploy service principal into its own folder. Each env is its
-# own workspace and metastore, so object names stay the bare client names.
+# Deployed into one shared folder per workspace, /Workspace/finance_pulse (created once per
+# workspace: deploy_sp CAN_MANAGE, the other duty service principals CAN_READ). Jobs and
+# pipelines run as ingest_sp, release_sp, access_sp and gov_sp, so they must be able to read
+# the deployed notebooks; a folder in the deploying identity's home is not readable by them.
 workspace:
-  root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+  root_path: /Workspace/finance_pulse/${bundle.target}
 
 targets:
   # ── GCP · TFO EU
@@ -63,8 +68,6 @@ targets:
     variables: {zone: gcp_tfo, env: dev}
   gcp_tfo_prod:
     mode: production
-    workspace:
-      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables: {zone: gcp_tfo, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
 
   # ── Azure · TFO EU tenant
@@ -72,8 +75,6 @@ targets:
     variables: {zone: azure_tfo, env: dev}
   azure_tfo_prod:
     mode: production
-    workspace:
-      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables: {zone: azure_tfo, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
 
   # ── Azure · CIO EU tenant (B2B guests)
@@ -81,8 +82,6 @@ targets:
     variables: {zone: azure_cio, env: dev}
   azure_cio_prod:
     mode: production
-    workspace:
-      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables: {zone: azure_cio, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
 
   # ── AWS · TFO
@@ -90,8 +89,6 @@ targets:
     variables: {zone: aws_tfo, env: dev}
   aws_tfo_prod:
     mode: production
-    workspace:
-      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables: {zone: aws_tfo, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
 
   # ── Client-owned Databricks account (example; one pair per client-owned zone)
@@ -99,6 +96,4 @@ targets:
     variables: {zone: client_example, env: dev}
   client_example_prod:
     mode: production
-    workspace:
-      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables: {zone: client_example, env: prod, protect_data: "true", pause_schedule: UNPAUSED}
