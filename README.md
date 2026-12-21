@@ -92,6 +92,30 @@ tests/                   CI gates: control files, release manifest and tagging r
 | Genie space and AI/BI dashboard over the metric views | |
 | Grants for the client group(s) and the duty service principals | |
 
+### Client placement: catalog per client or schema per client
+
+The zone key `client_container` selects how clients are placed. The pipelines, jobs, Genie spaces and dashboards are the same in both modes; only the names of the containers differ.
+
+| | `catalog` (default) | `schema` |
+|---|---|---|
+| Client data | catalog `<client>`, schemas `finance` and `support` | schemas `<client>` and `<client>_support` in the existing zone catalog `container_catalog` |
+| Platform control | catalog `finance_pulse_platform.control` | schema `fp_control` in `container_catalog` (`platform_schema` overrides) |
+| Governance objects | catalog `gov.sec` | schema `fp_sec` in `container_catalog` (`governance_schema` overrides) |
+| Who creates the containers | `deploy_sp` (`CREATE CATALOG` on the metastore) | the zone catalog exists; `deploy_sp` creates schemas only |
+| Access policies | attached to each client catalog | attached to each client's two schemas |
+| Typical use | dedicated metastore per zone/env | a client- or tenant-provided catalog, or no `CREATE CATALOG` on a shared metastore |
+
+```yaml
+# config/environments.yml, schema per client
+my_zone:
+  client_container: schema
+  container_catalog: finance_pulse     # existing catalog owned by the tenant
+  platform_schema: fp_control          # optional, needed when two zones share one catalog
+  governance_schema: fp_sec            # optional
+```
+
+With a shared metastore topology, the dev schemas carry the `_dev` suffix (`<client>_dev`, `fp_control_dev`), and the pipelines too, so dev and prod can share one workspace. The bundle variable `access_policies` (default `"true"`) can be set to `"false"` on a target to skip the access policies, for example in a workspace where the governed tags are not yet available. The client group grants and `gov.sec.client_access` are maintained in both cases.
+
 ### Ingestion modes
 
 Each client's `ingestion` selects how data reaches its landing volume or bronze; the default comes from its `source_type`. Every mode lands data in the same shape, so the bronze reader, silver contract and metric views are identical whichever mode a client uses.
@@ -174,7 +198,7 @@ The release job re-applies tags after every build and verifies that each release
 
 ### Client access
 
-`clients.yml` is the source of truth. For every client placed in a zone/env, the bundle grants the client group(s) `fp-{client}-users` (and `fp-{client}-b2b-guests` in the CIO zone) on the client's catalog, Genie space and dashboard. `fp_access_sync` writes the same mapping to `gov.sec.client_access`, the table that `client_filter` reads. Rows of offboarded or moved clients are deleted on the next run.
+`clients.yml` is the source of truth. For every client placed in a zone/env, the bundle grants the client group(s) `fp-{client}-users` (and `fp-{client}-b2b-guests` in the CIO zone) on the client's catalog, Genie space and dashboard. A client entry may list its principals explicitly with `groups: [<group>, …]`; an entry may also be a user e-mail or a service principal application ID. In schema mode, `fp_access_sync` also grants `USE CATALOG` on the zone catalog to each client group. `fp_access_sync` writes the same mapping to `gov.sec.client_access`, the table that `client_filter` reads. Rows of offboarded or moved clients are deleted on the next run.
 
 Genie spaces query as the end user ([Genie data access](https://docs.databricks.com/aws/en/genie-agents/concepts)). Dashboards are published with `embed_credentials: false`, so viewers also query with their own identity and the client filter applies to them.
 
@@ -204,8 +228,11 @@ The template does not use automatic tag assignment, tag propagation, custom clas
    - `deploy_sp` needs `CREATE CATALOG` on the metastore, and the `servicePrincipal/user` role on the other four, so that it can set `run_as`.
    - `release_sp` needs `SELECT` on `system.access.audit`.
    - Store the OAuth secret of `access_sp` in the secret scope `fp_access` (`client_id`, `client_secret`). Grant `access_sp` group-manager rights on `fp-support-active` and the client groups when `groups_managed_by: databricks`.
-4. For `lakeflow_connect` clients, a Unity Catalog connection per source in each metastore. For `direct` clients, serverless egress to the source host (network policy or network connectivity configuration).
-5. GitHub environments `<zone>_<env>` and `<zone>_<env>_plan`. Each holds the variable `DATABRICKS_HOST` and the secrets `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` of `deploy_sp`. Add required reviewers to every `<zone>_prod` environment.
+4. The deployment folder `/Workspace/finance_pulse`, created once per workspace: `CAN_MANAGE` for `deploy_sp`, `CAN_READ` for `ingest_sp`, `release_sp`, `access_sp` and `gov_sp`. Jobs and pipelines run as these principals and read the deployed notebooks from this folder.
+5. The `workspace-access` and `databricks-sql-access` entitlements for the five service principals, directly or through a group. `deploy_sp` reads the Genie spaces in `isolation_checks`.
+6. Schema mode only: `USE CATALOG` on `container_catalog` for the five service principals, `USE SCHEMA` and `SELECT` for `deploy_sp`, `CREATE SCHEMA` for `deploy_sp` and `gov_sp`, and `MANAGE` for `access_sp` and `gov_sp`, which grant `USE CATALOG` to the client groups and to `account users`.
+7. For `lakeflow_connect` clients, a Unity Catalog connection per source in each metastore. For `direct` clients, serverless egress to the source host (network policy or network connectivity configuration).
+8. GitHub environments `<zone>_<env>` and `<zone>_<env>_plan`. Each holds the variable `DATABRICKS_HOST` and the secrets `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` of `deploy_sp`. Add required reviewers to every `<zone>_prod` environment.
 
 **Once per laptop (data engineer)**
 
@@ -284,9 +311,9 @@ Create the governed tags `client_scope` (value `client_id`) and `release_status`
 
 **Step 2** · Account console, workspace · platform team
 
-Per env: workspace on the env's metastore, storage credential and external location covering `storage_root`, serverless SQL warehouse, five service principals with OAuth secrets and the rights in section 5, secret scope `fp_access`.
+Per env: workspace on the env's metastore, storage credential and external location covering `storage_root`, serverless SQL warehouse, five service principals with OAuth secrets, entitlements and the rights in section 5, the folder `/Workspace/finance_pulse` with its permissions, secret scope `fp_access`.
 
-> **Parameters and effect.** `deploy_sp` needs `CREATE CATALOG` and the `servicePrincipal/user` role on the other four, so it can set `run_as`.
+> **Parameters and effect.** `deploy_sp` needs `CREATE CATALOG` (catalog mode) and the `servicePrincipal/user` role on the other four, so it can set `run_as`. Any person who deploys outside CI needs the same role. The other four read the deployed notebooks through `CAN_READ` on the folder.
 
 **Step 3** · Laptop · platform team
 
@@ -314,7 +341,7 @@ databricks bundle run fp_governance_setup -t <zone>_dev -p <zone>_dev
 databricks bundle run fp_orchestrator -t <zone>_dev -p <zone>_dev
 ```
 
-> **Parameters and effect.** `fp_governance_setup` runs as `gov_sp` and creates `gov.sec.client_access`, `client_filter`, `deny_all` and `support_only`. It is needed once per metastore.
+> **Parameters and effect.** `fp_governance_setup` runs as `gov_sp` and creates `gov.sec.client_access`, `client_filter`, `deny_all` and `support_only`. It is needed once per metastore. With `genie_mode: auto`, a client's Genie space is created by the first deploy after its metric views exist, so the next CI deploy (or `databricks bundle deploy`) adds the Genie spaces.
 
 **Step 6** · Laptop, GitHub · data engineer
 
@@ -337,6 +364,15 @@ Promote the client (flow 6.2, step 7).
 
 
 **Acceptance for the zone.** In dev, a member of `fp-<client>-users` reads rows from `<client>.finance.silver_gl_entries`. A user outside the group reads zero rows. The `isolation_checks` task of `fp_orchestrator` succeeds.
+
+**Impact of the flow**
+
+| Target | Step | Created | Changed | Deleted | Data written |
+|---|---|---|---|---|---|
+| `<zone>_dev` | 5 · first deploy | platform control catalog `finance_pulse_platform.control` (schema mode: schema `fp_control`); jobs `fp_orchestrator`, `fp_build_shard_01`, `fp_release_shard_01`, `fp_access_sync`, `fp_governance_setup`, `fp_governance_audit`, `fp_support_access`, `fp_support_safety_net`, with run permissions | none | none | none |
+| `<zone>_dev` | 5 · `fp_governance_setup` | catalog `gov` with schema `sec` (schema mode: schema `fp_sec`), tables `client_access` and `support_access`, functions `client_filter`, `deny_all`, `support_only` | grants on these objects | none | none |
+| `<zone>_dev` | 6 · first client | catalog `<client>` with schemas `finance` and `support` (schema mode: schemas `<client>` and `<client>_support`); `landing` volume; pipeline `fp_<client>_medallion`; dashboard; Genie space (next deploy); secret scope `fp_<client>` for `direct`; gateway and ingestion pipeline for `lakeflow_connect` | every platform job (the client's tasks are added) | none | bronze and silver tables, metric views `finance_pnl` and `ap_payables`, release tags, registry and `client_access` rows, isolation results |
+| `<zone>_prod` | 7 | the same platform objects as dev; the client's objects once `release: dev` is removed | none | none | as in dev, in the prod metastore |
 
 ---
 
@@ -408,6 +444,16 @@ Delete `release: dev` from the entry, merge, publish a release, approve `<zone>_
 
 Several clients can be prepared in parallel, one pull request each. They are released together with the next release.
 
+**Impact of the flow**
+
+| Target | Step | Created | Changed | Deleted | Data written |
+|---|---|---|---|---|---|
+| `<zone>_dev` | 5 · merge | catalog `<client>` with schemas `finance` and `support` (schema mode: schemas `<client>` and `<client>_support`); `landing` volume; pipeline; dashboard; Genie space (second deploy of the CI run); secret scope `fp_<client>` for `direct`; gateway and ingestion pipeline for `lakeflow_connect` | every platform job (task lists of the build, release and access jobs) | none | the client's tables, metric views and release tags; a registry row; `client_access` rows for the client's groups |
+| `<zone>_prod` | 5 · merge | none | none | none | none |
+| `<zone>_prod` | 7 · release | the same resource set as dev | every platform job | none | as in dev |
+
+Other clients' resources and data are not changed.
+
 ---
 
 ### 6.3 Removal of a client
@@ -464,6 +510,16 @@ Merge, publish a release, approve.
 
 > **Parameters and effect.** Data is deleted only in the named zone/env.
 
+**Impact of the flow**
+
+| Target | Step | Created | Changed | Deleted | Retained |
+|---|---|---|---|---|---|
+| `<zone>_dev` | 3 · merge | none | every platform job (the client's tasks are removed) | the client's catalog or schemas with their tables, volume and files, pipeline, Genie space, dashboard, secret scope, ingestion resources | none |
+| `<zone>_prod` | 3 · release | none | the client's catalog or schemas and volume (grants of the client groups revoked); every platform job | pipeline, Genie space, dashboard, secret scope, ingestion resources | catalog or schemas, tables, volume and files; nobody outside the duty identities can read them |
+| `<zone>_prod` | 3 · orchestrator run | none | registry row set to `INACTIVE` | the client's `client_access` rows | the registry history |
+| `<zone>_prod` | 7 · decommission | none | none | the client's catalog or schemas, tables, volume and files, in that one zone/env | the `decommission:` entry as the audit record |
+
+To pause instead (`enabled: false`), only the pipeline, Genie space, dashboard and ingestion resources are deleted; data and access stay.
 
 ---
 
@@ -515,10 +571,20 @@ Publish a release and approve prod. For an urgent fix: branch from the release t
 |---|---|---|
 | Column mapping | `config/mappings/<client>.yml` | that client's pipeline configuration |
 | Custom transformation | `conform: {<entity>: custom/<client>_<entity>.py}` plus the module | that client's pipeline libraries |
-| KPI logic | `metrics: {finance_pnl: {measures: [{name: opex, expr: "…"}]}}` | that client's release task; same name replaces, new name adds |
+| KPI logic | `metrics: {finance_pnl: {measures: [{name: opex, expr: "…"}]}}` | that client's release task and the configuration hash of its build task; same name replaces, new name adds |
 | Genie behaviour | `genie_instructions:` | that client's Genie space |
 | Entities, currency | `entities:`, `currency:` | that client's pipeline and register task |
 | Ingestion | `ingestion:`, `connection:` or `direct:` | that client's ingestion resources |
+
+**Impact of the flow**
+
+| Change | Created | Changed | Deleted | Data recomputed by the next orchestrator run |
+|---|---|---|---|---|
+| One client's entry or mapping | none, unless the change adds an entity or an ingestion resource | only that client's resources, as listed in the table above | an ingestion resource or entity removed from the entry | that client's silver tables or metric views |
+| Shared code (`src/pipelines/`, `src/metric_views/`) | none | every client's pipeline or release task, in every zone | none | every client's affected tables or metric views |
+| New released table (`release.yml`) | the table, at the next pipeline update | the release tasks | none | the table's release tags |
+
+Prod changes only when a release is approved; until then it keeps running the previous version.
 
 ---
 
@@ -568,6 +634,17 @@ Point users and the Finance Pulse app to the new workspace. Set `zones: [azure_c
 
 > **Parameters and effect.** Deletes the old copy only.
 
+**Impact of the flow** (old zone `azure_tfo`, new zone `azure_cio`)
+
+| Target | Step | Created | Changed | Deleted | Retained |
+|---|---|---|---|---|---|
+| `azure_cio_dev`, `azure_cio_prod` | 3–4 | the client's full resource set (catalog `<client>` with schemas `finance` and `support` (schema mode: schemas `<client>` and `<client>_support`), volume, pipeline, Genie space, dashboard, ingestion resources); the platform objects if the zone is new | platform jobs | none | none |
+| `azure_tfo_dev`, `azure_tfo_prod` | 3–4 | none | none | none | everything; the client keeps running in the old zone |
+| `azure_tfo_dev` | 6 · cut-over | none | platform jobs | the client's full resource set and its dev data | none |
+| `azure_tfo_prod` | 6 · cut-over | none | the client's catalog or schemas (grants revoked); platform jobs; `client_access` rows deleted by the orchestrator | pipeline, Genie space, dashboard, ingestion resources | catalog or schemas, tables, volume and files |
+| `azure_tfo_prod` | 7 · decommission | none | none | the retained catalog or schemas, tables and volume | none |
+
+Data is never copied: the new zone builds the client from its sources.
 
 ---
 
@@ -626,6 +703,15 @@ databricks bundle run fp_orchestrator -t client_litware_dev -p client_litware_de
 
 Publish a release, approve `client_litware_prod`, run `fp_governance_setup` once on prod, then remove `release: dev` (flow 6.2, step 7).
 
+**Impact of the flow**
+
+| Target | Step | Created | Changed | Deleted |
+|---|---|---|---|---|
+| `client_litware_dev` | 5–6 | the platform objects and governance objects of the zone (as in flow 6.1); the client's catalog `<client>` with schemas `finance` and `support` (schema mode: schemas `<client>` and `<client>_support`), volume, pipeline, Genie space, dashboard and ingestion resources | none | none |
+| `client_litware_prod` | 7 | the same, in the client's prod metastore | none | none |
+| Every other zone | all | none | none | none |
+
+All resources and data live in the client's account. Two zones may share one catalog in schema mode when each sets its own `platform_schema` and `governance_schema`.
 
 ---
 
@@ -673,6 +759,17 @@ Move users and the app to the client workspace. Set `zones: [client_litware]`; m
 
 > **Parameters and effect.** Deletes the Accenture copy after the agreed retention.
 
+**Impact of the flow** (old zone `azure_tfo`, client zone `client_litware`)
+
+| Target | Step | Created | Changed | Deleted | Retained |
+|---|---|---|---|---|---|
+| `client_litware_dev`, `client_litware_prod` | 3–4 | the client's full resource set; platform and governance objects of the zone at its first deploy | platform jobs | none | none |
+| `azure_tfo_*` | 3–4 | none | none | none | everything |
+| `azure_tfo_dev` | 6 · cut-over | none | platform jobs | the client's resources and dev data | none |
+| `azure_tfo_prod` | 6 · cut-over | none | the client's catalog or schemas (grants revoked), platform jobs, `client_access` rows | pipeline, Genie space, dashboard, ingestion resources | catalog or schemas, tables, volume and files |
+| `azure_tfo_prod` | 7 · decommission | none | none | the Accenture copy of the client's data | none |
+
+The other clients of `azure_tfo` are not changed.
 
 ---
 

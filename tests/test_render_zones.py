@@ -442,5 +442,5 @@ def test_pipeline_names_unique_when_dev_and_prod_share_a_workspace(monkeypatch):
 def test_client_principals_map_to_acl_kinds():
     assert gen._acl("CAN_READ", "fp-x-users") == {"level": "CAN_READ", "group_name": "fp-x-users"}
     assert gen._acl("CAN_READ", "a@b.com") == {"level": "CAN_READ", "user_name": "a@b.com"}
-    sp = "cb9c47c6-e3bf-426f-a1b7-1298cefb0f86"
+    sp = "00000000-0000-4000-8000-000000000001"
     assert gen._acl("CAN_RUN", sp) == {"level": "CAN_RUN", "service_principal_name": sp}
